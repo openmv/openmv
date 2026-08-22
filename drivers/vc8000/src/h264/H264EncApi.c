@@ -1563,6 +1563,9 @@ H264EncRet H264EncStrmStart(H264EncInst inst, const H264EncIn * pEncIn,
             APITRACE("H264EncStrmStart: ERROR in CABAC Context Init");
             return H264ENC_MEMORY_ERROR;
         }
+
+        /* flush the cabac context table written by sw for hw */
+        EWLDCacheRangeFlush(pEncInst->asic.ewl, &pEncInst->asic.cabacCtx);
     }
 
     /* Use the first frame QP in the PPS */
