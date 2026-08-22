@@ -26,6 +26,8 @@ require("ntptime")
 require("webrepl")
 freeze ("$(OMV_LIB_DIR)/", "rpc.py")
 freeze ("$(OMV_LIB_DIR)/", "rtsp.py")
+freeze ("$(OMV_LIB_DIR)/", "audiobuffer.py")
+freeze ("$(OMV_LIB_DIR)/", "rtsp_audio.py")
 freeze ("$(OMV_LIB_DIR)/", "mqtt.py")
 freeze ("$(OMV_LIB_DIR)/", "requests.py")
 
