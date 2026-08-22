@@ -172,6 +172,46 @@
       "sensors": ["*"]
     },
     {
+      "path": "08-RPC-Library/36-Web-Servers/rtsp_video_audio_server_wlan.py",
+      "boards": ["ARDUINO_GIGA", "ARDUINO_NICLA_VISION", "ARDUINO_PORTENTA_H7", "OPENMV_AE3", "OPENMV_N6"],
+      "sensors": ["*"]
+    },
+    {
+      "path": "08-RPC-Library/36-Web-Servers/rtsp_video_audio_server_lan.py",
+      "boards": ["ARDUINO_PORTENTA_H7", "OPENMV_N6"],
+      "sensors": ["*"]
+    },
+    {
+      "path": "08-RPC-Library/36-Web-Servers/rtsp_h264_video_server_wlan.py",
+      "boards": ["OPENMV_N6"],
+      "sensors": ["*"]
+    },
+    {
+      "path": "08-RPC-Library/36-Web-Servers/rtsp_h264_video_audio_server_wlan.py",
+      "boards": ["OPENMV_N6"],
+      "sensors": ["*"]
+    },
+    {
+      "path": "08-RPC-Library/36-Web-Servers/rtsp_h264_video_server_lan.py",
+      "boards": ["OPENMV_N6"],
+      "sensors": ["*"]
+    },
+    {
+      "path": "08-RPC-Library/36-Web-Servers/rtsp_h264_video_audio_server_lan.py",
+      "boards": ["OPENMV_N6"],
+      "sensors": ["*"]
+    },
+    {
+      "path": "08-RPC-Library/36-Web-Servers/rtsp_h264_stream_and_record_lan.py",
+      "boards": ["OPENMV_N6"],
+      "sensors": ["*"]
+    },
+    {
+      "path": "08-RPC-Library/36-Web-Servers/rtsp_h264_stream_and_record_wlan.py",
+      "boards": ["OPENMV_N6"],
+      "sensors": ["*"]
+    },
+    {
       "path": "09-WiFi",
       "boards": ["*"],
       "exclude_boards": ["ARDUINO_NANO_33_BLE_SENSE"],
