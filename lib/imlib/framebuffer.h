@@ -183,5 +183,8 @@ static inline void framebuffer_set_preview(framebuffer_t *fb, uint16_t width, ui
 
 // Compress the source image into the streaming buffer if it is mutable
 // and raw preview is disabled, or copy it directly if already compressed.
-void framebuffer_update_preview(image_t *src);
+// Waits up to timeout_ms for the streaming buffer to free up and then for
+// the IDE to consume the frame; a timeout of 0 never waits. Returns true if
+// the frame was written (and consumed, when timeout_ms is non-zero).
+bool framebuffer_update_preview(image_t *src, uint32_t timeout_ms);
 #endif /* __FRAMEBUFFER_H__ */
