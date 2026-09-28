@@ -61,6 +61,12 @@ typedef struct jpeg_state {
 
 static jpeg_state_t JPEG_state = {};
 
+// Runs scheduled callbacks (e.g. USB) while the codec runs. Pending exceptions are left for
+// the VM, as raising here would free the buffers the codec is still writing to.
+static void jpeg_poll_events(void) {
+    imlib_poll_events_noexc();
+}
+
 // JIFF-APP0 header designed to be injected at the start of the JPEG byte stream.
 // Contains a variable sized COM header at the end for cache alignment.
 static const uint8_t JPEG_APP0[] = {
@@ -401,6 +407,7 @@ int jpeg_compress(image_t *src, image_t *dst, int quality, jpeg_subsampling_t su
     for (int y_offset = 0; y_offset < src->h; y_offset += JPEG_MCU_H) {
         uint8_t *mcu_row_buffer_ptr = mcu_row_buffer + (src_w_mcus_bytes * ((y_offset / JPEG_MCU_H) % 2));
         int dy = IM_MIN(JPEG_MCU_H, src->h - y_offset);
+        jpeg_poll_events();
 
         if (JPEG_Info.ChromaSubsampling == JPEG_444_SUBSAMPLING) {
             for (int x_offset = 0; x_offset < src->w; x_offset += JPEG_MCU_W) {
@@ -513,7 +520,7 @@ int jpeg_compress(image_t *src, image_t *dst, int quality, jpeg_subsampling_t su
                     jpeg_overflow = true;
                     goto exit_cleanup;
                 }
-                mp_event_wait_ms(JPEG_CODEC_TIMEOUT - elapsed);
+                jpeg_poll_events();
             }
 
             // Reset the lock.
@@ -535,7 +542,7 @@ int jpeg_compress(image_t *src, image_t *dst, int quality, jpeg_subsampling_t su
             jpeg_overflow = true;
             goto exit_cleanup;
         }
-        mp_event_wait_ms(JPEG_CODEC_TIMEOUT - elapsed);
+        jpeg_poll_events();
     }
 
     // Set output size.
@@ -752,6 +759,7 @@ void jpeg_decompress(image_t *dst, image_t *src) {
 
     for (int y_offset = 0; y_offset < src->h; y_offset += mcu_h) {
         int h = y_offset / mcu_h;
+        jpeg_poll_events();
         uint8_t *this_mcu_row_buffer_ptr = mcu_row_buffer + (dst_w_mcus_bytes * (h % 2));
         uint8_t *next_mcu_row_buffer_ptr = mcu_row_buffer + (dst_w_mcus_bytes * ((h + 1) % 2));
         int dy = IM_MIN(mcu_h, src->h - y_offset);
@@ -770,7 +778,7 @@ void jpeg_decompress(image_t *dst, image_t *src) {
             if (elapsed > JPEG_CODEC_TIMEOUT) {
                 goto exit_cleanup;
             }
-            mp_event_wait_ms(JPEG_CODEC_TIMEOUT - elapsed);
+            jpeg_poll_events();
         }
 
         if ((y_offset + mcu_h) < src->h) {
