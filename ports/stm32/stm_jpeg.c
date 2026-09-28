@@ -259,6 +259,21 @@ void jpeg_mdma_irq_handler(void) {
 }
 #endif
 
+#if defined(OMV_DMA_CHANNEL_JPEG_IN)
+// The STM32N6 HAL handles the end of conversion by aborting the output DMA and finishing the
+// encode/decode from the abort callback. When the output DMA completes at that moment, the abort
+// never takes (HAL_DMA_Abort_IT can't abort a completed channel), and the callback never runs.
+// Do what the HAL's abort completion would have done.
+static void jpeg_dma_finish_lost_abort(void) {
+    DMA_HandleTypeDef *hdma = JPEG_state.jpeg_descr.hdmaout;
+    if ((HAL_DMA_GetState(hdma) != HAL_DMA_STATE_BUSY) && (!(hdma->Instance->CCR & DMA_CCR_EN))) {
+        hdma->Instance->CCR |= DMA_CCR_RESET;
+        hdma->State = HAL_DMA_STATE_READY;
+        hdma->XferAbortCallback(hdma);
+    }
+}
+#endif
+
 static void jpeg_compress_get_data(JPEG_HandleTypeDef *hjpeg, uint32_t NbDecodedData) {
     HAL_JPEG_Pause(hjpeg, JPEG_PAUSE_RESUME_INPUT);
     JPEG_state.input_paused = true;
@@ -530,6 +545,11 @@ int jpeg_compress(image_t *src, image_t *dst, int quality, jpeg_subsampling_t su
 
     for (mp_uint_t tickstart = mp_hal_ticks_ms();
          HAL_JPEG_GetState(&JPEG_state.jpeg_descr) == HAL_JPEG_STATE_BUSY_ENCODING; ) {
+        #if defined(OMV_DMA_CHANNEL_JPEG_IN)
+        if (OMV_JPEG_DMA_ENABLE) {
+            jpeg_dma_finish_lost_abort();
+        }
+        #endif
         mp_uint_t elapsed = mp_hal_ticks_ms() - tickstart;
         if (JPEG_state.output_paused || (elapsed > JPEG_CODEC_TIMEOUT)) {
             memset(&JPEG_state.jpeg_descr.Conf, 0, sizeof(JPEG_ConfTypeDef));
@@ -786,6 +806,11 @@ void jpeg_decompress(image_t *dst, image_t *src) {
 
         // Wait for the MCUs to be processed.
         for (mp_uint_t tick_start = mp_hal_ticks_ms(); !JPEG_state.output_paused; ) {
+            #if defined(OMV_DMA_CHANNEL_JPEG_IN)
+            if (OMV_JPEG_DMA_ENABLE) {
+                jpeg_dma_finish_lost_abort();
+            }
+            #endif
             mp_uint_t elapsed = mp_hal_ticks_ms() - tick_start;
             if (elapsed > JPEG_CODEC_TIMEOUT) {
                 goto exit_cleanup;
