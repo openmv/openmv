@@ -588,8 +588,9 @@ exit_cleanup:
     return jpeg_overflow ? -1 : 0;
 }
 
-static void jpeg_decompress_data_ready_abort(JPEG_HandleTypeDef *hjpeg, uint8_t *pDataOut, uint32_t OutDataLength) {
-    HAL_JPEG_Abort(hjpeg);
+static void jpeg_decompress_data_ready_pause(JPEG_HandleTypeDef *hjpeg, uint8_t *pDataOut, uint32_t OutDataLength) {
+    HAL_JPEG_Pause(hjpeg, JPEG_PAUSE_RESUME_OUTPUT);
+    JPEG_state.output_paused = true;
 }
 
 static void jpeg_decompress_get_data(JPEG_HandleTypeDef *hjpeg, uint32_t NbDecodedData) {
@@ -644,12 +645,26 @@ void jpeg_decompress(image_t *dst, image_t *src) {
     // of data as the JPEG bytestream will have already been closed via 0xFF, 0xD9.
 
     // Set handles for header decoding.
-    HAL_JPEG_RegisterDataReadyCallback(&JPEG_state.jpeg_descr, jpeg_decompress_data_ready_abort);
+    HAL_JPEG_RegisterDataReadyCallback(&JPEG_state.jpeg_descr, jpeg_decompress_data_ready_pause);
+    JPEG_state.output_paused = false;
 
     // Decode the JPEG Header...
     uint8_t temp[JPEG_OUTPUT_CHUNK_SIZE];
-    HAL_JPEG_Decode(&JPEG_state.jpeg_descr, JPEG_state.jpeg_descr.pJpegInBuffPtr, JPEG_state.in_data_len,
-                    temp, JPEG_OUTPUT_CHUNK_SIZE, JPEG_CODEC_TIMEOUT);
+    HAL_JPEG_Decode_IT(&JPEG_state.jpeg_descr, JPEG_state.jpeg_descr.pJpegInBuffPtr, JPEG_state.in_data_len,
+                       temp, JPEG_OUTPUT_CHUNK_SIZE);
+
+    // Wait for the header to be parsed (the output pauses once the first output is ready).
+    // Don't handle events here, an exception would leave the codec writing to temp.
+    for (mp_uint_t tick_start = mp_hal_ticks_ms();
+         (!JPEG_state.output_paused) && (HAL_JPEG_GetState(&JPEG_state.jpeg_descr) != HAL_JPEG_STATE_READY); ) {
+        mp_uint_t elapsed = mp_hal_ticks_ms() - tick_start;
+        if (elapsed > JPEG_CODEC_TIMEOUT) {
+            break;
+        }
+    }
+
+    // Abort here, not in the IRQ, as the abort waits on the tick for the codec to stop.
+    HAL_JPEG_Abort(&JPEG_state.jpeg_descr);
 
     if ((src->w != JPEG_state.jpeg_descr.Conf.ImageWidth) || (src->h != JPEG_state.jpeg_descr.Conf.ImageHeight)) {
         mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("JPEG Geometry does not match Image Object Geometry!"));
