@@ -194,7 +194,9 @@ def main():
     if cpp_flags and cpp_flags[0] == "--":
         cpp_flags = cpp_flags[1:]
 
-    board_dir = f"boards/{args.board}"
+    # The build may point OMV_BOARD_CONFIG_DIR at an overlaid board directory (the
+    # Makefile exports it); the linker script must come from the same config.
+    board_dir = os.environ.get("OMV_BOARD_CONFIG_DIR", "").rstrip("/") or f"boards/{args.board}"
     cpp_flags += ["-DLINKER_SCRIPT", f"-Icommon", f"-I{board_dir}"]
 
     # 1. Parse board_config.h for define names (CPP resolves conditionals).
