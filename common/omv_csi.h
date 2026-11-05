@@ -56,6 +56,7 @@
 #define PAG7936_SLV_ADDR        (0x80)
 #define PAG7936_SLV_ADDR_MIPI   (0x2A)
 #define PS5520_SLV_ADDR         (0x90)
+#define VBX943_SLV_ADDR         (0x20)
 
 // Chip ID Registers
 #define OV5640_CHIP_ID          (0x300A)
@@ -65,6 +66,7 @@
 #define GC_CHIP_ID              (0xF0)
 #define GENX320_CHIP_ID         (0x0014)
 #define PIXART_CHIP_ID          (0x0000)
+#define VBX943_CHIP_ID          (0x0000)
 
 // Chip ID Values
 #define OV2640_ID               (0x26)
@@ -105,6 +107,12 @@
 #define SOFTCSI_ID              (0x50F7)
 // Bits [47:16] of the I3C provisioned ID, the manufacturer and part IDs.
 #define VL53L9CX_ID             (0x02080102)
+// The VB1943 and VB5943 report the same model ID, which depends on the
+// silicon revision. The driver sets the chip ID to the detected variant.
+#define VBX943_ID_1_3           (0x53393430)
+#define VBX943_ID_1_4           (0x53393431)
+#define VB1943_ID               (0x1943)
+#define VB5943_ID               (0x5943)
 
 #define OMV_CSI_TIMEOUT_MS      (3000)
 
@@ -235,6 +243,7 @@ typedef enum {
     OMV_CSI_IOCTL_FAMILY_GENX320  = 3,
     OMV_CSI_IOCTL_FAMILY_BOSON    = 4,
     OMV_CSI_IOCTL_FAMILY_TOF      = 5,
+    OMV_CSI_IOCTL_FAMILY_VBX943   = 6,
     // Not reachable from Python.
     OMV_CSI_IOCTL_FAMILY_INTERNAL = 15,
 } omv_csi_ioctl_family_t;
@@ -346,6 +355,12 @@ typedef enum {
     OMV_CSI_IOCTL_TOF_SET_MODE                    = 0x506,
     OMV_CSI_IOCTL_TOF_GET_MODE                    = 0x507,
     OMV_CSI_IOCTL_TOF_GET_INTRINSICS              = 0x508,
+
+    // ST VB1943/VB5943 sensors.
+    OMV_CSI_IOCTL_VBX943_SET_MODE                 = 0x600 | OMV_CSI_IOCTL_FLAG_ABORT,
+    OMV_CSI_IOCTL_VBX943_GET_MODE                 = 0x601,
+    OMV_CSI_IOCTL_VBX943_SET_SHUTTER              = 0x602 | OMV_CSI_IOCTL_FLAG_ABORT,
+    OMV_CSI_IOCTL_VBX943_GET_SHUTTER              = 0x603,
 
     // Internal requests, not exported to Python.
     OMV_CSI_IOCTL_UPDATE_AGC_AEC                  = 0xF00,
