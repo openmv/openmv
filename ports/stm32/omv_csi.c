@@ -466,7 +466,7 @@ static void stm_csi_frame_event(omv_csi_t *csi, uint32_t pipe) {
     // The ISP AWB stats lag by one frame. So, drop the first frame when not initialized. A triggered
     // sensor outputs one frame per trigger, and that frame is the one that was asked for, so it's kept.
     #if defined(OMV_CSI_STATS_ENABLE)
-    if (csi->raw_output && csi->stats_enabled && !csi->stats.initialized) {
+    if (csi->raw_output && !csi->cfa_mono && csi->stats_enabled && !csi->stats.initialized) {
         stm_isp_update_awb(csi, DCMIPP_PIPE);
         if (csi->trigger_mode == OMV_CSI_TRIGGER_OFF) {
             csi->drop_frame = true;
