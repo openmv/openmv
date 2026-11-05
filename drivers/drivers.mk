@@ -223,6 +223,7 @@ DRIVER_SRC_C += $(addprefix sensors/, \
     paj6100.c \
     softcsi.c \
     vl53l9cx.c \
+    vbx943.c \
 )
 CFLAGS += -I$(TOP_DIR)/drivers/sensors
 
