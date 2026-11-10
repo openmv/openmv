@@ -45,6 +45,7 @@
 #include "file_utils.h"
 #include "umalloc.h"
 #include "framebuffer.h"
+#include "py_image.h"
 #include "omv_csi.h"
 #include "py_csi.h"
 
@@ -83,6 +84,7 @@ soft_reset:
 
     uma_init();
     framebuffer_init0();
+    py_font_init0();
 
     imlib_init();
 
