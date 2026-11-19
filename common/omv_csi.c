@@ -601,6 +601,14 @@ int omv_csi_probe(omv_i2c_t *i2c) {
     }
     #endif
 
+    #if OMV_TMF8829_ENABLE
+    if ((dev_count < OMV_CSI_MAX_DEVICES) && tmf8829_detect()) {
+        dev_list[dev_count++] = (i2c_dev_t) {
+            0, TMF8829_ID
+        };
+    }
+    #endif
+
     // Fail if no devices were detected and no special sensors enabled.
     if (!dev_count) {
         return OMV_CSI_ERROR_ISC_UNDETECTED;
@@ -2028,6 +2036,7 @@ const char *omv_csi_name(omv_csi_t *csi) {
         case PAJ6100_ID:         return "PAJ6100";
         case FROGEYE2020_ID:     return "FROGEYE2020";
         case SOFTCSI_ID:         return "SoftCSI";
+        case TMF8829_ID:         return "TMF8829";
         default:                 return "Unknown";
     }
 }

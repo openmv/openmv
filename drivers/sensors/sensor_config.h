@@ -115,6 +115,12 @@ extern int frogeye2020_init(omv_csi_t *csi);
 #endif
 extern int softcsi_init(omv_csi_t *csi);
 
+#ifndef OMV_TMF8829_CLK_FREQ
+#define OMV_TMF8829_CLK_FREQ    (0)
+#endif
+extern int tmf8829_init(omv_csi_t *csi);
+extern bool tmf8829_detect(void);
+
 // Sensor table *INDENT-OFF*
 static const sensor_config_t sensor_config_table[] = {
     #if OMV_OV2640_ENABLE
@@ -199,6 +205,10 @@ static const sensor_config_t sensor_config_table[] = {
 
     #if OMV_SOFTCSI_ENABLE
     { SOFTCSI_ID, OMV_SOFTCSI_CLK_FREQ, softcsi_init },
+    #endif
+
+    #if OMV_TMF8829_ENABLE
+    { TMF8829_ID, OMV_TMF8829_CLK_FREQ, tmf8829_init },
     #endif
 };
 #endif // __CSI_CONFIG_H__

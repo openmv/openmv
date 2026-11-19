@@ -103,6 +103,7 @@
 #define PAJ6100_ID              (0x6100)
 #define FROGEYE2020_ID          (0x2020)
 #define SOFTCSI_ID              (0x50F7)
+#define TMF8829_ID              (0x9E)
 
 #define OMV_CSI_TIMEOUT_MS      (3000)
 
@@ -319,6 +320,14 @@ typedef enum {
     OMV_CSI_IOCTL_BOSON_GET_SPOT_METER_TEMP_STATS = 0x41F,
     OMV_CSI_IOCTL_BOSON_GET_TEMP_FROM_COUNTS      = 0x420,
     OMV_CSI_IOCTL_BOSON_GET_RBFO                  = 0x421,
+
+    // ams TMF8829.
+    OMV_CSI_IOCTL_TMF8829_SET_MODE                = 0x500 | OMV_CSI_IOCTL_FLAG_ABORT,
+    OMV_CSI_IOCTL_TMF8829_GET_MODE                = 0x501,
+    OMV_CSI_IOCTL_TMF8829_SET_RANGE               = 0x502,
+    OMV_CSI_IOCTL_TMF8829_GET_RANGE               = 0x503,
+    OMV_CSI_IOCTL_TMF8829_GET_RESOLUTION          = 0x504,
+    OMV_CSI_IOCTL_TMF8829_READ_DEPTH              = 0x505,
 
     // Internal requests, not exported to Python.
     OMV_CSI_IOCTL_UPDATE_AGC_AEC                  = 0xF00,

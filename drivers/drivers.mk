@@ -222,8 +222,16 @@ DRIVER_SRC_C += $(addprefix sensors/, \
     ps5520.c \
     paj6100.c \
     softcsi.c \
+    tmf8829.c \
 )
 CFLAGS += -I$(TOP_DIR)/drivers/sensors
+
+# TMF8829 ams-OSRAM firmware image, downloaded to the device RAM at boot.
+ifeq ($(OMV_TMF8829_ENABLE), 1)
+OMV_FIRM_OBJ += $(BUILD)/lib/tmf8829/tmf8829_firmware.o
+CFLAGS += -DOMV_TMF8829_ENABLE=1
+CFLAGS += -I$(TOP_DIR)/lib/tmf8829/
+endif
 
 # VL53L5CX driver sources
 ifeq ($(OMV_TOF_VL53L5CX_ENABLE), 1)

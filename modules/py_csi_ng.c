@@ -43,6 +43,7 @@
 #include "himax.h"
 #include "genx320.h"
 #include "boson.h"
+#include "tmf8829.h"
 
 #include "imlib.h"
 #include "py_assert.h"
@@ -1135,6 +1136,23 @@ static void py_csi_unpack_genx320_events(py_csi_obj_t *self, size_t n_args,
 }
 #endif // (OMV_GENX320_ENABLE == 1)
 
+#if (OMV_TMF8829_ENABLE == 1)
+static mp_obj_t py_csi_pack_tmf8829_depth(const void *arg) {
+    const tmf8829_ioctl_arg_t *a = arg;
+    size_t size = a->depth.w * a->depth.h * sizeof(uint16_t);
+    #if MICROPY_PY_ULAB
+    size_t shape[ULAB_MAX_DIMS] = {0};
+    shape[ULAB_MAX_DIMS - 2] = a->depth.h;
+    shape[ULAB_MAX_DIMS - 1] = a->depth.w;
+    ndarray_obj_t *ndarray = ndarray_new_dense_ndarray(2, shape, NDARRAY_UINT16);
+    memcpy(ndarray->array, a->depth.data, size);
+    return MP_OBJ_FROM_PTR(ndarray);
+    #else
+    return mp_obj_new_bytes((const byte *) a->depth.data, size);
+    #endif
+}
+#endif // (OMV_TMF8829_ENABLE == 1)
+
 static const py_csi_ioctl_desc_t py_csi_ioctl_table[] = {
     // Common requests.
     { OMV_CSI_IOCTL_SET_READOUT_WINDOW,    1, 1, "W",  "",     NULL, NULL },
@@ -1233,6 +1251,16 @@ static const py_csi_ioctl_desc_t py_csi_ioctl_table[] = {
     { OMV_CSI_IOCTL_BOSON_GET_TEMP_FROM_COUNTS,   2, 2, "ii", "__f",      NULL, NULL },
     { OMV_CSI_IOCTL_BOSON_GET_RBFO,               2, 2, "ii", "__ffff",   NULL, NULL },
     #endif // (OMV_BOSON_ENABLE == 1)
+
+    #if (OMV_TMF8829_ENABLE == 1)
+    // ams TMF8829.
+    { OMV_CSI_IOCTL_TMF8829_SET_MODE,       1, 2, "ii", "",     NULL, NULL },
+    { OMV_CSI_IOCTL_TMF8829_GET_MODE,       0, 0, "",   "ii",   NULL, NULL },
+    { OMV_CSI_IOCTL_TMF8829_SET_RANGE,      2, 2, "ii", "",     NULL, NULL },
+    { OMV_CSI_IOCTL_TMF8829_GET_RANGE,      0, 0, "",   "ii",   NULL, NULL },
+    { OMV_CSI_IOCTL_TMF8829_GET_RESOLUTION, 0, 0, "",   "ii",   NULL, NULL },
+    { OMV_CSI_IOCTL_TMF8829_READ_DEPTH,     0, 0, "",   NULL,   NULL, py_csi_pack_tmf8829_depth },
+    #endif // (OMV_TMF8829_ENABLE == 1)
 };
 
 static const py_csi_ioctl_desc_t *py_csi_ioctl_find(int request) {
@@ -1261,6 +1289,9 @@ static mp_obj_t py_csi_ioctl(size_t n_args, const mp_obj_t *args) {
         #endif
         #if (OMV_BOSON_ENABLE == 1)
         boson_ioctl_arg_t boson;
+        #endif
+        #if (OMV_TMF8829_ENABLE == 1)
+        tmf8829_ioctl_arg_t tmf8829;
         #endif
     } arg = {0};
 
@@ -1538,6 +1569,7 @@ static const mp_rom_map_elem_t globals_dict_table[] = {
     { MP_ROM_QSTR(MP_QSTR_PAJ6100),         MP_ROM_INT(PAJ6100_ID) },
     { MP_ROM_QSTR(MP_QSTR_FROGEYE2020),     MP_ROM_INT(FROGEYE2020_ID) },
     { MP_ROM_QSTR(MP_QSTR_SOFTCSI),         MP_ROM_INT(SOFTCSI_ID) },
+    { MP_ROM_QSTR(MP_QSTR_TMF8829),         MP_ROM_INT(TMF8829_ID) },
 
     // Special effects
     { MP_ROM_QSTR(MP_QSTR_NORMAL),          MP_ROM_INT(OMV_CSI_SDE_NORMAL) },    /* Normal/No SDE */
@@ -1606,6 +1638,23 @@ static const mp_rom_map_elem_t globals_dict_table[] = {
     { MP_ROM_QSTR(MP_QSTR_IOCTL_LEPTON_SET_RANGE),      MP_ROM_INT(OMV_CSI_IOCTL_LEPTON_SET_RANGE) },
     { MP_ROM_QSTR(MP_QSTR_IOCTL_LEPTON_GET_RANGE),      MP_ROM_INT(OMV_CSI_IOCTL_LEPTON_GET_RANGE) },
     { MP_ROM_QSTR(MP_QSTR_IOCTL_LEPTON_READ_TEMPS),     MP_ROM_INT(OMV_CSI_IOCTL_LEPTON_READ_TEMPS) },
+    #if (OMV_TMF8829_ENABLE == 1)
+    { MP_ROM_QSTR(MP_QSTR_IOCTL_TMF8829_SET_MODE),       MP_ROM_INT(OMV_CSI_IOCTL_TMF8829_SET_MODE) },
+    { MP_ROM_QSTR(MP_QSTR_IOCTL_TMF8829_GET_MODE),       MP_ROM_INT(OMV_CSI_IOCTL_TMF8829_GET_MODE) },
+    { MP_ROM_QSTR(MP_QSTR_IOCTL_TMF8829_SET_RANGE),      MP_ROM_INT(OMV_CSI_IOCTL_TMF8829_SET_RANGE) },
+    { MP_ROM_QSTR(MP_QSTR_IOCTL_TMF8829_GET_RANGE),      MP_ROM_INT(OMV_CSI_IOCTL_TMF8829_GET_RANGE) },
+    { MP_ROM_QSTR(MP_QSTR_IOCTL_TMF8829_GET_RESOLUTION), MP_ROM_INT(OMV_CSI_IOCTL_TMF8829_GET_RESOLUTION) },
+    { MP_ROM_QSTR(MP_QSTR_IOCTL_TMF8829_READ_DEPTH),     MP_ROM_INT(OMV_CSI_IOCTL_TMF8829_READ_DEPTH) },
+    { MP_ROM_QSTR(MP_QSTR_TMF8829_8X8),                  MP_ROM_INT(TMF8829_MODE_8X8) },
+    { MP_ROM_QSTR(MP_QSTR_TMF8829_8X8_LONG_RANGE),       MP_ROM_INT(TMF8829_MODE_8X8_LONG_RANGE) },
+    { MP_ROM_QSTR(MP_QSTR_TMF8829_8X8_HIGH_ACCURACY),    MP_ROM_INT(TMF8829_MODE_8X8_HIGH_ACCURACY) },
+    { MP_ROM_QSTR(MP_QSTR_TMF8829_16X16),                MP_ROM_INT(TMF8829_MODE_16X16) },
+    { MP_ROM_QSTR(MP_QSTR_TMF8829_16X16_HIGH_ACCURACY),  MP_ROM_INT(TMF8829_MODE_16X16_HIGH_ACCURACY) },
+    { MP_ROM_QSTR(MP_QSTR_TMF8829_32X32),                MP_ROM_INT(TMF8829_MODE_32X32) },
+    { MP_ROM_QSTR(MP_QSTR_TMF8829_32X32_HIGH_ACCURACY),  MP_ROM_INT(TMF8829_MODE_32X32_HIGH_ACCURACY) },
+    { MP_ROM_QSTR(MP_QSTR_TMF8829_48X32),                MP_ROM_INT(TMF8829_MODE_48X32) },
+    { MP_ROM_QSTR(MP_QSTR_TMF8829_48X32_HIGH_ACCURACY),  MP_ROM_INT(TMF8829_MODE_48X32_HIGH_ACCURACY) },
+    #endif
     #if (OMV_HM01B0_ENABLE == 1)
     { MP_ROM_QSTR(MP_QSTR_IOCTL_HIMAX_MD_ENABLE),       MP_ROM_INT(OMV_CSI_IOCTL_HIMAX_MD_ENABLE) },
     { MP_ROM_QSTR(MP_QSTR_IOCTL_HIMAX_MD_WINDOW),       MP_ROM_INT(OMV_CSI_IOCTL_HIMAX_MD_WINDOW) },
