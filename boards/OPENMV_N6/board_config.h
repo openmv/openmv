@@ -283,6 +283,12 @@
 // CSI SPI bus
 #define OMV_CSI_SPI_ID                      (OMV_SPI5_ID)
 
+// TMF8829 SPI bus
+#define OMV_TMF8829_SPI_ID                  (OMV_SPI2_ID)
+#define OMV_TMF8829_SPI_BAUDRATE            (10000000)
+#define OMV_TMF8829_EN_PIN                  (&omv_pin_G12_GPIO)
+#define OMV_TMF8829_INT_PIN                 (&omv_pin_C13_GPIO)
+
 // CSI I2C bus
 #define OMV_CSI_I2C_ID                      (OMV_I2C3_ID)
 #define OMV_CSI_I2C_SPEED                   (OMV_I2C_SPEED_STANDARD)
