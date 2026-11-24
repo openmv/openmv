@@ -554,6 +554,11 @@ int alif_csi_snapshot(omv_csi_t *csi, image_t *dst_image, uint32_t flags) {
 
     #if OMV_CSI_ISP_ENABLE
     if (csi->pixformat != PIXFORMAT_BAYER) {
+        #ifdef OMV_CSI_HW_BLC_ENABLE
+        // Reads the sensor gain, so it's only updated here and not from the frame IRQ.
+        alif_isp_update_black_level(csi);
+        #endif
+
         // Update the white balance gains from the sensor's RGB stats, for the next frames.
         if (csi->stats_enabled) {
             omv_csi_ioctl_arg_t arg = {0};

@@ -36,6 +36,7 @@
 #include "board_config.h"
 
 #if MICROPY_PY_CSI && OMV_CSI_ISP_ENABLE
+#include <math.h>
 #include <string.h>
 #include "py/mphal.h"
 
@@ -57,7 +58,12 @@
 
 #include "omv_csi.h"
 #include "framebuffer.h"
+#include "fmath.h"
 #include "alif_isp.h"
+
+// ISP black level subtraction registers.
+#define ISP_BLS_CTRL                (0x700)
+#define ISP_BLS_A_FIXED             (0x704)
 
 // ISP digital gain (white balance) registers.
 #define ISP_DGAIN_RB                (0x800)
@@ -146,6 +152,63 @@ void alif_isp_set_wb_gains(float r_gain, float g_gain, float b_gain) {
     }
 }
 
+#ifdef OMV_CSI_HW_BLC_ENABLE
+// The black level follows the sensor gain, which only needs to be read as often as the AWB settles.
+#define ALIF_ISP_BLC_PERIOD_MS      (250)
+
+// How far past a rounding boundary the black level must move before it changes.
+#define ALIF_ISP_BLC_HYSTERESIS     (0.75f)
+
+// The black level currently subtracted, in 8-bit counts, or a negative value if disabled.
+static float isp_black_level = -1.0f;
+
+// The sensor clamps its output at zero, which rectifies the noise around black into a floor that grows with
+// gain. It's subtracted before the AWB gains, which would otherwise tint it.
+void alif_isp_update_black_level(omv_csi_t *csi) {
+    if (csi->blc_slope <= 0.0f || csi->pixformat == PIXFORMAT_BAYER) {
+        return;
+    }
+
+    uint32_t ms = mp_hal_ticks_ms();
+    bool enabled = isp_black_level >= 0.0f;
+    if (enabled && ms - csi->blc_ms < ALIF_ISP_BLC_PERIOD_MS) {
+        return;
+    }
+
+    float gain_db;
+    csi->blc_ms = ms;
+    if (omv_csi_get_gain_db(csi, &gain_db) != 0) {
+        return;
+    }
+
+    float level = csi->blc_slope * powf(10.0f, gain_db / 20.0f);
+
+    // Hysteresis keeps a gain that sits on a rounding boundary from toggling the level.
+    if (enabled && fabsf(level - isp_black_level) < ALIF_ISP_BLC_HYSTERESIS) {
+        return;
+    }
+    isp_black_level = level;
+
+    // The levels are on a 12-bit scale, for all four Bayer channels.
+    vsi_s32_t fixed = IM_CLAMP(fast_roundf(level * 16.0f), VSI_ISP_BLS_MIN, VSI_ISP_BLS_MAX);
+    ISP_BLS_ATTR_S bls = {
+        .enable = 1,
+        .opType = OP_TYPE_MANUAL,
+        .manualAttr.blackLevel = { fixed, fixed, fixed, fixed },
+    };
+    VSI_MPI_ISP_SetBlsAttr(isp_port, &bls);
+
+    // While the port is streaming, the library only applies the levels from its
+    // frame end processing, which isn't used, so write them directly.
+    if (isp_streaming) {
+        for (size_t i = 0; i < 4; i++) {
+            vsios_isp_write_reg(isp_port.devId, ISP_BLS_A_FIXED + i * 4, fixed);
+        }
+        vsios_isp_write_reg(isp_port.devId, ISP_BLS_CTRL, 1);
+    }
+}
+#endif // OMV_CSI_HW_BLC_ENABLE
+
 static int alif_isp_init(omv_csi_t *csi) {
     if (isp_initialized) {
         return 0;
@@ -224,8 +287,11 @@ static int alif_isp_config(omv_csi_t *csi) {
     // Start with unity white balance gains.
     alif_isp_set_wb_gains(1.0f, 1.0f, 1.0f);
 
-    // Black level subtraction is disabled until the sensor is calibrated.
+    // Black level subtraction is enabled from the sensor gain once streaming.
     ISP_BLS_ATTR_S bls = { .enable = 0, .opType = OP_TYPE_MANUAL };
+    #ifdef OMV_CSI_HW_BLC_ENABLE
+    isp_black_level = -1.0f;
+    #endif
     ISP_DMSC_ATTR_S dmsc = { .enable = 1, .threshold = 10 };
     ISP_FLT_ATTR_S flt = { .enable = 0, .opType = OP_TYPE_MANUAL };
     ISP_GAMMA_OUT_ATTR_S gamma = { .enable = 0 };

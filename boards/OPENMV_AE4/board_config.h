@@ -60,6 +60,7 @@ extern unsigned char OMV_BOARD_UID_ADDR[12];    // Unique address.
 
 // CSI drivers configuration.
 #define OMV_PAG7936_ENABLE              (CORE_M55_HP)
+#define OMV_PAG7936_BLC_SLOPE           (0.18f)
 
 // FIR drivers configuration.
 #define OMV_FIR_MLX90621_ENABLE         (0)
@@ -284,6 +285,7 @@ extern unsigned char OMV_BOARD_UID_ADDR[12];    // Unique address.
 #define OMV_CSI_MIPI_LANES              (2)
 // Process the frames with the ISP.
 #define OMV_CSI_ISP_ENABLE              (1)
+#define OMV_CSI_HW_BLC_ENABLE           (1)
 
 #define OMV_CSI_MXCLK_PIN               (&omv_pin_CSI_MXCLK)
 #define OMV_CSI_RESET_PIN               (&omv_pin_CSI_RESET)

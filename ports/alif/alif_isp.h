@@ -42,5 +42,8 @@ int alif_isp_start(omv_csi_t *csi);
 void alif_isp_stop(omv_csi_t *csi);
 void alif_isp_set_wb_gains(float r_gain, float g_gain, float b_gain);
 bool alif_isp_crops_window(omv_csi_t *csi);
+#ifdef OMV_CSI_HW_BLC_ENABLE
+void alif_isp_update_black_level(omv_csi_t *csi);
+#endif
 
 #endif // __ALIF_ISP_H__
