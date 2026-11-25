@@ -64,6 +64,11 @@
       "exclude_sensors": ["None"]
     },
     {
+      "path": "01-Camera/06-Time-of-Flight/03-TMF8829",
+      "boards": ["*"],
+      "sensors": ["TMF8829"]
+    },
+    {
       "path": "01-Camera/07-Sensor-Control",
       "boards": ["*"],
       "sensors": ["*"],
