@@ -35,3 +35,6 @@
 [submodule "lib/cmsis/src/dsp"]
 	path = lib/cmsis/src/dsp
 	url = https://github.com/ARM-software/CMSIS-DSP.git
+[submodule "lib/fusion"]
+	path = lib/fusion
+	url = https://github.com/xioTechnologies/Fusion.git
