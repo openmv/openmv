@@ -55,9 +55,6 @@
 // Enable YUV LUT
 //#define IMLIB_ENABLE_YUV_LUT
 
-// Software ISP configuration
-#define IMLIB_ENABLE_GAMMA_LUT
-
 // Enable mean pooling
 #define IMLIB_ENABLE_MEAN_POOLING
 
@@ -187,8 +184,5 @@
 
 // Stereo Imaging
 // #define IMLIB_ENABLE_STEREO_DISPARITY
-
-// Fast debayer
-#define IMLIB_ENABLE_DEBAYER_OPTIMIZATION
 #endif
 #endif //__IMLIB_CONFIG_H__
