@@ -345,6 +345,7 @@ typedef enum {
     OMV_CSI_IOCTL_TOF_GET_RANGE                   = 0x505,
     OMV_CSI_IOCTL_TOF_SET_MODE                    = 0x506,
     OMV_CSI_IOCTL_TOF_GET_MODE                    = 0x507,
+    OMV_CSI_IOCTL_TOF_GET_INTRINSICS              = 0x508,
 
     // Internal requests, not exported to Python.
     OMV_CSI_IOCTL_UPDATE_AGC_AEC                  = 0xF00,
@@ -373,7 +374,7 @@ typedef union {
 // Planes of the time-of-flight sensors, which have the same units on every
 // sensor. OMV_CSI_IOCTL_TOF_GET_PLANES returns the ones a sensor supports.
 typedef enum {
-    OMV_CSI_TOF_PLANE_DEPTH   = (1 << 0),   // Distance in mm, 0 without a valid return.
+    OMV_CSI_TOF_PLANE_DEPTH   = (1 << 0),   // Distance along the zone's direction in mm, 0 without a valid return.
     OMV_CSI_TOF_PLANE_SIGNAL  = (1 << 1),   // Signal per SPAD.
     OMV_CSI_TOF_PLANE_AMBIENT = (1 << 2),   // Ambient light per SPAD.
     OMV_CSI_TOF_PLANE_SPADS   = (1 << 3),   // Number of SPADs.
@@ -398,6 +399,16 @@ typedef union {
     // The enabled planes of each zone, in bit order, as a float array of
     // shape (height, width, enabled planes).
     float *planes;                      // custom in
+    // The receiver's intrinsics, for the current resolution, in zones: the
+    // optical center (cx, cy), the focal length and the distortion. Zone (x, y)
+    // sees along ((x - cx), (y - cy), focal * (1 + distortion * r^2)), where
+    // r^2 is (x - cx)^2 + (y - cy)^2.
+    struct {
+        float cx;
+        float cy;
+        float focal;
+        float distortion;
+    } intrinsics;                       // "ffff"
 } omv_csi_tof_ioctl_arg_t;
 
 typedef enum {

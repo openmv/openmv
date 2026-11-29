@@ -1288,6 +1288,7 @@ static const py_csi_ioctl_desc_t py_csi_ioctl_table[] = {
     { OMV_CSI_IOCTL_TOF_GET_RANGE,              0, 0, "",   "ii", NULL, NULL },
     { OMV_CSI_IOCTL_TOF_SET_MODE,               1, 1, "i",  "",   NULL, NULL },
     { OMV_CSI_IOCTL_TOF_GET_MODE,               0, 0, "",   "i",  NULL, NULL },
+    { OMV_CSI_IOCTL_TOF_GET_INTRINSICS,         0, 0, "",   "ffff", NULL, NULL },
     #endif // (OMV_CSI_TOF_ENABLE == 1)
 };
 
@@ -1780,6 +1781,7 @@ static const mp_rom_map_elem_t globals_dict_table[] = {
     { MP_ROM_QSTR(MP_QSTR_IOCTL_TOF_GET_RANGE),              MP_ROM_INT(OMV_CSI_IOCTL_TOF_GET_RANGE) },
     { MP_ROM_QSTR(MP_QSTR_IOCTL_TOF_SET_MODE),               MP_ROM_INT(OMV_CSI_IOCTL_TOF_SET_MODE) },
     { MP_ROM_QSTR(MP_QSTR_IOCTL_TOF_GET_MODE),               MP_ROM_INT(OMV_CSI_IOCTL_TOF_GET_MODE) },
+    { MP_ROM_QSTR(MP_QSTR_IOCTL_TOF_GET_INTRINSICS),         MP_ROM_INT(OMV_CSI_IOCTL_TOF_GET_INTRINSICS) },
     { MP_ROM_QSTR(MP_QSTR_TOF_PLANE_DEPTH),                  MP_ROM_INT(OMV_CSI_TOF_PLANE_DEPTH) },
     { MP_ROM_QSTR(MP_QSTR_TOF_PLANE_SIGNAL),                 MP_ROM_INT(OMV_CSI_TOF_PLANE_SIGNAL) },
     { MP_ROM_QSTR(MP_QSTR_TOF_PLANE_AMBIENT),                MP_ROM_INT(OMV_CSI_TOF_PLANE_AMBIENT) },
