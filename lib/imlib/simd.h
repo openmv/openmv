@@ -2613,7 +2613,7 @@ static inline void vrgb_pixels_store_binary(uint32_t *p, uint32_t x, vrgb_pixels
         mask = (1 << (count - min)) - 1;
 
         v = p[index + 1];
-        v = (v & ~mask) | (bits & mask);
+        v = (v & ~mask) | ((bits >> min) & mask);
         p[index + 1] = v;
     }
 }
