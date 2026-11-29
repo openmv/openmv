@@ -35,6 +35,7 @@
 #include "omv_gpio.h"
 #include "omv_spi.h"
 #include "omv_i2c.h"
+#include "ulab/code/ndarray.h"
 
 #if defined(OMV_IMU_CHIP_LSM6DS3)
 #include "lsm6ds3tr_c_reg.h"
@@ -401,6 +402,185 @@ static mp_obj_t py_imu_read_reg(size_t n_args, const mp_obj_t *args) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(py_imu_read_reg_obj, 1, 2, py_imu_read_reg);
 
+#if OMV_IMU_MOUNTING_Z_DIRECTION != -1
+#error "The camera axes of imu.read() are only defined for IMUs facing backward."
+#endif
+
+// Samples dropped after changing the rate, the first ones are invalid.
+#define IMU_DISCARD     (4)
+
+typedef struct {
+    uint16_t rate;
+    uint8_t xl_odr;
+    uint8_t gy_odr;
+    #if defined(OMV_IMU_CHIP_LSM6DSM)
+    uint8_t fifo_odr;
+    #endif
+} py_imu_rate_t;
+
+#if defined(OMV_IMU_CHIP_LSM6DSM)
+#define IMU_RATE(hz, odr) { hz, LSM_CONST(XL_ODR_##odr), LSM_CONST(GY_ODR_##odr), LSM_CONST(FIFO_##odr) }
+#else
+#define IMU_RATE(hz, odr) { hz, LSM_CONST(XL_ODR_##odr), LSM_CONST(GY_ODR_##odr) }
+#endif
+
+static const py_imu_rate_t py_imu_rates[] = {
+    IMU_RATE(52, 52Hz),
+    IMU_RATE(104, 104Hz),
+    IMU_RATE(208, 208Hz),
+    #if defined(OMV_IMU_CHIP_LSM6DSOX)
+    IMU_RATE(416, 417Hz),
+    #else
+    IMU_RATE(416, 416Hz),
+    #endif
+    IMU_RATE(833, 833Hz),
+};
+
+static bool py_imu_fifo = false;
+static int py_imu_discard = 0;
+
+// config(rate=52, fifo=False)
+// Sets the sample rate of both sensors in Hz, and with fifo, batches their samples in the
+// IMU's FIFO, which read() returns.
+static mp_obj_t py_imu_config(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
+    enum { ARG_rate, ARG_fifo };
+    static const mp_arg_t allowed_args[] = {
+        { MP_QSTR_rate, MP_ARG_INT,  {.u_int = 52} },
+        { MP_QSTR_fifo, MP_ARG_BOOL, {.u_bool = false} },
+    };
+
+    mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
+    mp_arg_parse_all(n_args, pos_args, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
+
+    error_on_not_ready();
+
+    const py_imu_rate_t *rate = NULL;
+    for (size_t i = 0; i < MP_ARRAY_SIZE(py_imu_rates); i++) {
+        if (py_imu_rates[i].rate == args[ARG_rate].u_int) {
+            rate = &py_imu_rates[i];
+        }
+    }
+
+    if (!rate) {
+        mp_raise_ValueError(MP_ERROR_TEXT("Expected a rate of 52, 104, 208, 416 or 833 Hz"));
+    }
+
+    LSM_FUNC(xl_data_rate_set) (&dev_ctx, rate->xl_odr);
+    LSM_FUNC(gy_data_rate_set) (&dev_ctx, rate->gy_odr);
+
+    #if defined(OMV_IMU_CHIP_LSM6DSM)
+    // Bypass mode empties the FIFO. Continuous mode keeps the newest samples.
+    LSM_FUNC(fifo_mode_set) (&dev_ctx, LSM_CONST(BYPASS_MODE));
+    if (args[ARG_fifo].u_bool) {
+        LSM_FUNC(fifo_xl_batch_set) (&dev_ctx, LSM_CONST(FIFO_XL_NO_DEC));
+        LSM_FUNC(fifo_gy_batch_set) (&dev_ctx, LSM_CONST(FIFO_GY_NO_DEC));
+        LSM_FUNC(fifo_data_rate_set) (&dev_ctx, rate->fifo_odr);
+        LSM_FUNC(fifo_mode_set) (&dev_ctx, LSM_CONST(STREAM_MODE));
+    }
+    #else
+    if (args[ARG_fifo].u_bool) {
+        mp_raise_ValueError(MP_ERROR_TEXT("FIFO not supported"));
+    }
+    #endif
+
+    py_imu_fifo = args[ARG_fifo].u_bool;
+    py_imu_discard = IMU_DISCARD;
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_KW(py_imu_config_obj, 0, py_imu_config);
+
+// Stores a sample of raw gyroscope and accelerometer data in the camera's axes: x right,
+// y down and z forward, as in the image. The IMU's x and y are rotated as for roll() and
+// pitch(), and its z points backward.
+static void py_imu_sample(float *out, const int16_t *gyro, const int16_t *accel) {
+    for (int i = 0; i < 2; i++) {
+        const int16_t *raw = i ? accel : gyro;
+        float x, y, z;
+        if (i) {
+            x = lsm_from_fs8_to_mg(raw[0]) / 1000.0f;
+            y = lsm_from_fs8_to_mg(raw[1]) / 1000.0f;
+            z = lsm_from_fs8_to_mg(raw[2]) / 1000.0f;
+        } else {
+            x = lsm_from_fs2000_to_mdps(raw[0]) / 1000.0f;
+            y = lsm_from_fs2000_to_mdps(raw[1]) / 1000.0f;
+            z = lsm_from_fs2000_to_mdps(raw[2]) / 1000.0f;
+        }
+        #if OMV_IMU_X_Y_ROTATION_DEGREES == 0
+        float xr = x, yr = y;
+        #elif OMV_IMU_X_Y_ROTATION_DEGREES == 90
+        float xr = -y, yr = x;
+        #elif OMV_IMU_X_Y_ROTATION_DEGREES == 180
+        float xr = -x, yr = -y;
+        #elif OMV_IMU_X_Y_ROTATION_DEGREES == 270
+        float xr = y, yr = -x;
+        #endif
+        out[(i * 3) + 0] = xr;
+        out[(i * 3) + 1] = -yr;
+        out[(i * 3) + 2] = -z;
+    }
+}
+
+// Returns the samples since the last read with the FIFO, or the latest sample, as a (N, 6)
+// float array: gyroscope x, y, z in degrees per second, then accelerometer x, y, z in g, in
+// the camera's axes.
+static mp_obj_t py_imu_read() {
+    error_on_not_ready();
+
+    size_t shape[ULAB_MAX_DIMS] = {0};
+    shape[ULAB_MAX_DIMS - 1] = 6;
+
+    #if defined(OMV_IMU_CHIP_LSM6DSM)
+    if (py_imu_fifo) {
+        // The FIFO holds 16-bit words, gyroscope x, y, z then accelerometer x, y, z for each
+        // sample. The pattern is the word read next, and the words can be read in one burst.
+        uint8_t status[4];
+        LSM_FUNC(read_reg) (&dev_ctx, LSM6DSM_FIFO_STATUS1, status, sizeof(status));
+        int words = status[0] | ((status[1] & 0x07) << 8);
+        int pattern = status[2] | ((status[3] & 0x03) << 8);
+        int16_t buf[6 * 20];
+
+        // Skip to the start of a sample, and the samples to drop.
+        if (pattern % 6) {
+            int skip = 6 - (pattern % 6);
+            LSM_FUNC(read_reg) (&dev_ctx, LSM6DSM_FIFO_DATA_OUT_L, (uint8_t *) buf, skip * 2);
+            words -= skip;
+        }
+
+        int n = words / 6;
+        while ((py_imu_discard > 0) && (n > 0)) {
+            int count = MIN(MIN(n, py_imu_discard), 20);
+            LSM_FUNC(read_reg) (&dev_ctx, LSM6DSM_FIFO_DATA_OUT_L, (uint8_t *) buf, count * 12);
+            py_imu_discard -= count;
+            n -= count;
+        }
+
+        shape[ULAB_MAX_DIMS - 2] = n;
+        ndarray_obj_t *array = ndarray_new_dense_ndarray(2, shape, NDARRAY_FLOAT);
+        float *out = (float *) array->array;
+
+        for (int i = 0; i < n; ) {
+            int count = MIN(n - i, 20);
+            LSM_FUNC(read_reg) (&dev_ctx, LSM6DSM_FIFO_DATA_OUT_L, (uint8_t *) buf, count * 12);
+            for (int k = 0; k < count; k++, i++) {
+                py_imu_sample(out + (i * 6), buf + (k * 6), buf + (k * 6) + 3);
+            }
+        }
+
+        return MP_OBJ_FROM_PTR(array);
+    }
+    #endif
+
+    axis3bit16_t gyro, accel;
+    LSM_FUNC(angular_rate_raw_get) (&dev_ctx, gyro.u8bit);
+    LSM_FUNC(acceleration_raw_get) (&dev_ctx, accel.u8bit);
+
+    shape[ULAB_MAX_DIMS - 2] = 1;
+    ndarray_obj_t *array = ndarray_new_dense_ndarray(2, shape, NDARRAY_FLOAT);
+    py_imu_sample((float *) array->array, gyro.i16bit, accel.i16bit);
+    return MP_OBJ_FROM_PTR(array);
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(py_imu_read_obj, py_imu_read);
+
 static const mp_rom_map_elem_t globals_dict_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__),            MP_OBJ_NEW_QSTR(MP_QSTR_imu) },
     { MP_ROM_QSTR(MP_QSTR_acceleration_mg),     MP_ROM_PTR(&py_imu_acceleration_mg_obj) },
@@ -411,6 +591,8 @@ static const mp_rom_map_elem_t globals_dict_table[] = {
     { MP_ROM_QSTR(MP_QSTR_sleep),               MP_ROM_PTR(&py_imu_sleep_obj) },
     { MP_ROM_QSTR(MP_QSTR___write_reg),         MP_ROM_PTR(&py_imu_write_reg_obj) },
     { MP_ROM_QSTR(MP_QSTR___read_reg),          MP_ROM_PTR(&py_imu_read_reg_obj) },
+    { MP_ROM_QSTR(MP_QSTR_config),              MP_ROM_PTR(&py_imu_config_obj) },
+    { MP_ROM_QSTR(MP_QSTR_read),                MP_ROM_PTR(&py_imu_read_obj) },
 };
 
 static MP_DEFINE_CONST_DICT(globals_dict, globals_dict_table);

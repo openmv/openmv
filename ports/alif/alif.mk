@@ -165,6 +165,7 @@ include protocol/protocol.mk
 include drivers/drivers.mk
 include lib/imlib/imlib.mk
 include lib/apriltag/apriltag.mk
+include lib/fusion.mk
 include lib/tflm/tflm.mk
 include lib/torch/torch.mk
 include ports/ports.mk
