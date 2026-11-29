@@ -130,6 +130,8 @@ _SR_LOGIT_OFFSET = const(3)
 _DEPTH_LOG_MIN = const(100)
 _DEPTH_LOG_MAX = const(10000)
 _DEPTH_SLOPE = const(8)
+# The thermal model's smallest temperature std, in Celsius.
+_THERMAL_MIN_STD = 0.5
 
 
 def _tof_files(tof, model, calibration):
@@ -292,3 +294,25 @@ class DepthSR(_ConvexSR):
         grid_sample(img, self.grid, self.aligned)
         return self.aligned
 
+
+class ThermalSR(_ConvexSR):
+    # Upscales a FLIR Lepton's temperatures 4x (160x120 to 640x480) with the thermal
+    # super-resolution model. lepton is the sensor, in measurement mode.
+    def __init__(self, lepton, model="/rom/lepton_sr.tflite"):
+        super().__init__(model, lepton.width(), lepton.height())
+        self.lepton = lepton
+        self.temps = np.zeros((self.h, self.w), dtype=np.float)
+        self.features = np.zeros((1, self.h, self.w, 1), dtype=np.float)
+        # The first frames after reset() aren't all valid temperatures.
+        lepton.snapshot(frames=2)
+
+    def read(self):
+        # Reads a frame and runs the model. Returns the temperatures (h, w) in Celsius.
+        # upsample() them, or a copy scaled for drawing.
+        self.lepton.ioctl(csi.IOCTL_LEPTON_READ_TEMPS, self.temps)
+        # The temperatures normalized by the frame's mean and std, the model computes the
+        # steps between pixels itself.
+        k = 1 / (4 * max(np.std(self.temps), _THERMAL_MIN_STD))
+        self.features[0, :, :, 0] = np.clip((self.temps - np.mean(self.temps)) * k, -1, 1)
+        self._predict(self.features)
+        return self.temps

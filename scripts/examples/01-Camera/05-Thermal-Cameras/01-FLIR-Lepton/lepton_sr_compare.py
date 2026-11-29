@@ -17,65 +17,32 @@
 
 import csi
 import image
-import ml
 import time
+from ml.apps import ThermalSR
 # https://micropython-ulab.readthedocs.io/en/latest/index.html
 from ulab import numpy as np
 
-# The model's sizes and input normalization.
-W, H, SCALE = 160, 120, 4
-OW, OH = W * SCALE, H * SCALE
-MIN_STD = 0.5
-LOGIT_SCALE, LOGIT_OFFSET = 2, 3
-
 # Initialize the Lepton (by its ID, as a color sensor may be attached too).
-csi0 = csi.CSI(cid=csi.LEPTON)
-csi0.reset()
-csi0.pixformat(csi.GRAYSCALE)
-csi0.framesize(csi.QQVGA)
+lepton = csi.CSI(cid=csi.LEPTON)
+lepton.reset()
+lepton.pixformat(csi.GRAYSCALE)
+lepton.framesize(csi.QQVGA)
 # Measurement mode: the frames are temperatures.
-csi0.ioctl(csi.IOCTL_LEPTON_SET_MODE, True)
+lepton.ioctl(csi.IOCTL_LEPTON_SET_MODE, True)
 
-model = ml.Model("/rom/lepton_sr.tflite")
-print(model)
-
-# The int8 weights are used as they are, so their scale and offset are the output's.
-WEIGHT_SCALE = model.output_scale[0] * LOGIT_SCALE
-WEIGHT_OFFSET = model.output_zero_point[0] + LOGIT_OFFSET / model.output_scale[0]
-
-
-def update_features(features, temps):
-    # The temperature normalized by the frame's mean and std, the model computes
-    # the steps between pixels itself.
-    k = 1 / (4 * max(np.std(temps), MIN_STD))
-    features[:] = np.clip((temps - np.mean(temps)) * k, -1, 1)
-
-
-def raw_outputs(model, inputs, outputs):
-    # Returns the int8 outputs, they're converted to float without a callback.
-    return outputs
-
-
-temps = np.zeros((H, W), dtype=np.float)
-features = np.zeros((H, W), dtype=np.float)
+sr = ThermalSR(lepton)
 
 clock = time.clock()
 
-# The Lepton's frame on top, and the model's below.
-canvas = image.Image(OW, OH * 2, image.RGB565)
-# The model's output, 0-255.
-sr = image.Image(OW, OH, image.GRAYSCALE)
-
-# The first frames after reset() aren't all valid temperatures, skip them.
-csi0.snapshot(frames=2)
+# The model's output, 0-255, and the Lepton's frame on top and the model's below.
+out = image.Image(sr.out_w, sr.out_h, image.GRAYSCALE)
+canvas = image.Image(sr.out_w, sr.out_h * 2, image.RGB565)
 
 while True:
     clock.tick()
 
-    csi0.ioctl(csi.IOCTL_LEPTON_READ_TEMPS, temps)
-
-    update_features(features, temps)
-    weights = model.predict([features.reshape((1, H, W, 1))], callback=raw_outputs)[0]
+    # Reads the temperatures in Celsius and runs the model.
+    temps = sr.read()
 
     # Map the frame's range to 0-255 of the palette. The values are scaled before
     # upsampling, as there are fewer.
@@ -83,11 +50,12 @@ while True:
     scaled = (temps - lo) * (255 / max(hi - lo, 0.1))
 
     # Each output pixel is a weighted average of the 3x3 neighboring pixels.
-    ml.convex_upsample(scaled, weights[0], SCALE, scale=WEIGHT_SCALE, offset=WEIGHT_OFFSET, out=sr)
+    sr.upsample(scaled, out=out)
 
-    canvas.draw_image(image.Image(scaled), 0, 0, x_scale=SCALE, y_scale=SCALE,
+    scale = sr.out_w // sr.w
+    canvas.draw_image(image.Image(scaled), 0, 0, x_scale=scale, y_scale=scale,
                       color_palette=image.PALETTE_IRONBOW, hint=image.BILINEAR | image.APPLY_COLOR_PALETTE_FIRST)
-    canvas.draw_image(sr, 0, OH, color_palette=image.PALETTE_IRONBOW)
+    canvas.draw_image(out, 0, sr.out_h, color_palette=image.PALETTE_IRONBOW)
 
     # Push the canvas to the jpeg buffer for the IDE to pull and display.
     canvas.flush()
