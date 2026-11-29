@@ -39,6 +39,7 @@
 #include "py/runtime.h"
 
 #include "alif_hal.h"
+#include "alif_isp.h"
 #include "cpi.h"
 #include "sys_ctrl_cpi.h"
 #include "sys_utils.h"
@@ -73,11 +74,6 @@
 
 // Longest wait for a capture in progress to finish before the CPI is reset.
 #define OMV_CSI_ABORT_TIMEOUT_MS    (200)
-
-// Software ISP settings and gamma tables of the raw frames.
-static imlib_isp_t isp_config = {
-    .ccm = { { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f } },
-};
 
 static uint32_t omv_csi_get_fb_offset(omv_csi_t *csi);
 
@@ -149,7 +145,7 @@ static bool alif_csi_is_active(omv_csi_t *csi) {
 }
 
 int alif_csi_isp_reset(omv_csi_t *csi) {
-    imlib_isp_update_gamma(&isp_config, -0.2f, 1.0f, 2.2f);
+    alif_isp_reset(csi);
     return 0;
 }
 
@@ -411,24 +407,19 @@ int alif_csi_snapshot(omv_csi_t *csi, image_t *dst_image, uint32_t flags) {
         // Set the target pixel format before debayer.
         dst_image->pixfmt = fb->pixfmt;
 
-        if (csi->stats_enabled) {
-            uint32_t r, g, b;
-            omv_csi_ioctl_arg_t arg = {0};
-            int ret = omv_csi_ioctl(csi, OMV_CSI_IOCTL_GET_RGB_STATS, &arg);
-            if (ret != 0) {
-                return ret;
-            }
+        #ifdef OMV_CSI_HW_BLC_ENABLE
+        // Reads the sensor gain, so it's only updated here and not from the frame IRQ.
+        alif_isp_update_black_level(csi);
+        #endif
 
-            r = arg.rgb_stats.r;
-            b = arg.rgb_stats.b;
-            g = (arg.rgb_stats.gb + arg.rgb_stats.gr) / 2;
-            omv_csi_stats_update(csi, &r, &g, &b, mp_hal_ticks_ms());
-        }
-
-        omv_csi_stats_get_gains(csi, &isp_config.gains[0], &isp_config.gains[1], &isp_config.gains[2]);
-
-        // Debayer frame.
-        imlib_debayer_image_isp(dst_image, &src_image, &isp_config, NULL);
+        // The white balance gains and the color correction come from the stats of the previous frames.
+        float r_gain, g_gain, b_gain;
+        omv_csi_stats_get_gains(csi, &r_gain, &g_gain, &b_gain);
+        alif_isp_set_wb_gains(r_gain, g_gain, b_gain);
+        #ifdef OMV_CSI_HW_CCM_ENABLE
+        alif_isp_update_ccm(csi);
+        #endif
+        alif_isp_debayer(csi, dst_image, &src_image);
     }
     return 0;
 }
