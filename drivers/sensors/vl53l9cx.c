@@ -348,6 +348,17 @@ static const uint16_t *plane(omv_csi_t *csi, size_t index) {
     return (const uint16_t *) state->frame->data + plane_size(csi) * index;
 }
 
+// Whether the readout is mirrored and flipped. The receiver's lens turns the
+// image upside down however the sensor is mounted, so it's mirrored and flipped
+// by default, and hmirror and vflip are from upright.
+static bool is_hmirror(omv_csi_t *csi) {
+    return !csi->hmirror;
+}
+
+static bool is_vflip(omv_csi_t *csi) {
+    return !csi->vflip;
+}
+
 // Gets the view of the readout that a frame shows: the binning's crop,
 // flipped, windowed, then transposed. Output pixel (x, y) is the readout
 // zone origin + x * x_stride + y * y_stride, for the planes, the DSS
@@ -356,10 +367,12 @@ static void get_view(omv_csi_t *csi, vl53l9cx_view_t *view) {
     vl53l9cx_state_t *state = csi->priv;
     const vl53l9cx_binning_t *binning = state->binning;
     int32_t stride = binning->w;
-    int32_t col_stride = csi->hmirror ? -1 : 1;
-    int32_t row_stride = csi->vflip ? -stride : stride;
-    int32_t col = binning->crop_x + (csi->hmirror ? (binning->crop_w - 1 - csi->fb->x) : csi->fb->x);
-    int32_t row = binning->crop_y + (csi->vflip ? (binning->crop_h - 1 - csi->fb->y) : csi->fb->y);
+    bool hmirror = is_hmirror(csi);
+    bool vflip = is_vflip(csi);
+    int32_t col_stride = hmirror ? -1 : 1;
+    int32_t row_stride = vflip ? -stride : stride;
+    int32_t col = binning->crop_x + (hmirror ? (binning->crop_w - 1 - csi->fb->x) : csi->fb->x);
+    int32_t row = binning->crop_y + (vflip ? (binning->crop_h - 1 - csi->fb->y) : csi->fb->y);
 
     view->origin = row * stride + col;
     view->x_stride = csi->transpose ? row_stride : col_stride;
@@ -936,10 +949,10 @@ static int ioctl(omv_csi_t *csi, int request, void *arg) {
             a->intrinsics.cy = ((b->h * b->binning + state->lens_y) / spads) - 0.5f - b->crop_y;
             // In the image's coordinates, as get_view() reads it: mirrored,
             // from the window's origin, and transposed.
-            if (csi->hmirror) {
+            if (is_hmirror(csi)) {
                 a->intrinsics.cx = (b->crop_w - 1) - a->intrinsics.cx;
             }
-            if (csi->vflip) {
+            if (is_vflip(csi)) {
                 a->intrinsics.cy = (b->crop_h - 1) - a->intrinsics.cy;
             }
             a->intrinsics.cx -= csi->fb->x;
