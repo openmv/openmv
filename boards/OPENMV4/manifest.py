@@ -31,7 +31,7 @@ require("logging")
 freeze ("$(OMV_LIB_DIR)/", "mutex.py")
 
 # Libraries
-require("ml", library="openmv-lib")
+require("ml", library="openmv-lib", apps=False)
 include("$(MPY_DIR)/extmod/asyncio")
 
 # Boot script
