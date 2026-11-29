@@ -993,6 +993,11 @@ __weak int omv_csi_set_framerate(omv_csi_t *csi, int framerate) {
 }
 
 __weak void omv_csi_throttle_framerate(omv_csi_t *csi) {
+    // A triggered sensor outputs one frame per trigger, so the triggers set the frame rate.
+    if (csi->trigger_mode != OMV_CSI_TRIGGER_OFF) {
+        return;
+    }
+
     if (!csi->first_line) {
         csi->first_line = true;
         uint32_t tick = mp_hal_ticks_ms();
