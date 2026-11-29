@@ -28,6 +28,7 @@ UNITTEST_MODULES = [
     "unittest_umalloc",
     "unittest_ccm",
     "unittest_csi_stats",
+    "unittest_bayer",
 ]
 
 
