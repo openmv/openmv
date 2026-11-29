@@ -74,6 +74,11 @@
 // Longest wait for a capture in progress to finish before the CPI is reset.
 #define OMV_CSI_ABORT_TIMEOUT_MS    (200)
 
+// Software ISP settings and gamma tables of the raw frames.
+static imlib_isp_t isp_config = {
+    .ccm = { { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f } },
+};
+
 static uint32_t omv_csi_get_fb_offset(omv_csi_t *csi);
 
 void CAM_IRQHandler(void) {
@@ -144,9 +149,7 @@ static bool alif_csi_is_active(omv_csi_t *csi) {
 }
 
 int alif_csi_isp_reset(omv_csi_t *csi) {
-    #ifdef IMLIB_ENABLE_GAMMA_LUT
-    imlib_update_gamma_table(-0.2f, 1.0f, 2.2f);
-    #endif
+    imlib_isp_update_gamma(&isp_config, -0.2f, 1.0f, 2.2f);
     return 0;
 }
 
@@ -422,11 +425,10 @@ int alif_csi_snapshot(omv_csi_t *csi, image_t *dst_image, uint32_t flags) {
             omv_csi_stats_update(csi, &r, &g, &b, mp_hal_ticks_ms());
         }
 
-        float r_gain, g_gain, b_gain;
-        omv_csi_stats_get_gains(csi, &r_gain, &g_gain, &b_gain);
+        omv_csi_stats_get_gains(csi, &isp_config.gains[0], &isp_config.gains[1], &isp_config.gains[2]);
 
         // Debayer frame.
-        imlib_debayer_image_awb(dst_image, &src_image, false, r_gain, g_gain, b_gain);
+        imlib_debayer_image_isp(dst_image, &src_image, &isp_config, NULL);
     }
     return 0;
 }
