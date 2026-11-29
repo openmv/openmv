@@ -752,6 +752,10 @@ int omv_csi_get_rgb_gain_db(omv_csi_t *csi, float *r_gain_db, float *g_gain_db, 
 // Update RGB moving average struct.
 void omv_csi_stats_update(omv_csi_t *csi, uint32_t *r, uint32_t *g, uint32_t *b, uint32_t ms);
 
+// Update RGB moving average struct from the mean color of the usable pixels of a frame. Returns false if
+// too few of the total pixels were usable, in which case the averages are held.
+bool omv_csi_stats_update_mean(omv_csi_t *csi, const float mean[3], uint32_t usable, uint32_t total, uint32_t ms);
+
 #if defined(OMV_CSI_STATS_IMAGE_ENABLE)
 // Update RGB moving average struct from an RGB565 image. Pixels clipped in any channel or too dark are
 // skipped, and the rest are mapped back to sensor colors by undoing csi->stats_xform. Returns false if
