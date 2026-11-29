@@ -35,7 +35,7 @@
 #include "py/runtime.h"
 #include "shared/runtime/mpirq.h"
 
-#if MICROPY_PY_CSI_NG
+#if MICROPY_PY_CSI
 
 #include "omv_csi.h"
 #include "omv_gpio.h"
@@ -1799,4 +1799,4 @@ const mp_obj_module_t csi_module = {
 };
 
 MP_REGISTER_MODULE(MP_QSTR_csi, csi_module);
-#endif // MICROPY_PY_CSI_NG
+#endif // MICROPY_PY_CSI
