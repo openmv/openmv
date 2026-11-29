@@ -61,6 +61,10 @@ extern unsigned char OMV_BOARD_UID_ADDR[12];    // Unique address.
 
 // CSI drivers configuration.
 #define OMV_PAG7936_ENABLE              (CORE_M55_HP)
+// Measured from gray patches at 24 dB, which are neutral from white to black with a 1.1 count black level.
+#define OMV_PAG7936_BLC_SLOPE           (0.07f)
+// The default AE target overexposes with gamma 2.2, clipping ~13% of an indoor scene at a window.
+#define OMV_PAG7936_AE_TARGET           (0x34)
 
 // FIR drivers configuration.
 #define OMV_FIR_MLX90621_ENABLE         (0)
@@ -274,9 +278,13 @@ extern unsigned char OMV_BOARD_UID_ADDR[12];    // Unique address.
 #define OMV_CSI_BASE                    ((CPI_Type *) CPI_BASE)
 #define OMV_CSI_CLK_FREQUENCY           (24000000)
 #define OMV_CSI_STATS_ENABLE            (1)
-// The software debayer applies the white balance gains in Q5 and limits them to 4x.
+// The software ISP limits the white balance gains to 4x, which keeps their product with the color
+// correction matrix in range.
 #define OMV_CSI_STATS_GAIN_MIN          (1.0f / 32.0f)
 #define OMV_CSI_STATS_GAIN_MAX          (4.0f)
+// The software ISP applies the color correction matrices and a gain-scaled black level.
+#define OMV_CSI_HW_CCM_ENABLE           (1)
+#define OMV_CSI_HW_BLC_ENABLE           (1)
 
 #define OMV_CSI_D0_PIN                  (&omv_pin_CSI_D0)
 #define OMV_CSI_D1_PIN                  (&omv_pin_CSI_D1)
