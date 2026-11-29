@@ -26,6 +26,8 @@
 # OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 # (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+import errno
+import math
 import time
 from ml import Model
 from micropython import const
@@ -33,6 +35,16 @@ from ulab import numpy as np
 
 try:
     import audio
+except (ImportError, AttributeError):
+    pass
+
+try:
+    from uml import convex_upsample, depth_to_space, grid_sample
+except (ImportError, AttributeError):
+    pass
+
+try:
+    import csi
 except (ImportError, AttributeError):
     pass
 
@@ -107,3 +119,176 @@ class MicroSpeech:
                 self.stop_audio_streaming()
                 return (None, average_scores)
             time.sleep_ms(1)
+
+
+# Convex upsampling super-resolution: 4x, and the logit scale and offset the models were
+# trained with.
+_SR_SCALE = const(4)
+_SR_LOGIT_SCALE = const(2)
+_SR_LOGIT_OFFSET = const(3)
+# The depth model's log depth range in mm, and its step scale.
+_DEPTH_LOG_MIN = const(100)
+_DEPTH_LOG_MAX = const(10000)
+_DEPTH_SLOPE = const(8)
+
+
+def _tof_files(tof, model, calibration):
+    # The model and calibration files, by default the sensor's in ROMFS.
+    names = {"VL53L9CX": "vl53l9cx"}
+    name = None
+    for sensor in names:
+        if getattr(csi, sensor, None) == tof.cid():
+            name = names[sensor]
+    if name is None and model is None:
+        raise ValueError("No model for this sensor, pass model=<path>")
+    if model is None:
+        model = "/rom/%s_sr.tflite" % name
+    if calibration is None and name is not None:
+        calibration = "/rom/%s_calib.json" % name
+    return model, calibration
+
+
+def _missing(e, what, path, arg):
+    # A clear error for a file that isn't there, other errors are raised as they are.
+    if e.errno != errno.ENOENT:
+        raise e
+    if path.startswith("/rom/"):
+        how = "update the ROMFS or pass %s=<path>" % arg
+    else:
+        how = "check the path passed as %s=" % arg
+    raise OSError(errno.ENOENT, "%s %s not found, %s" % (what, path, how))
+
+
+def _raw_outputs(model, inputs, outputs):
+    # The int8 outputs as they are, they're converted to float when used.
+    return outputs
+
+
+class _ConvexSR:
+    # A super-resolution model that predicts, for each output pixel, blend weights over the
+    # 3x3 neighboring input pixels: the output is a weighted average of the measured values.
+    # The int8 weights are used as they are, so their scale and offset are the output's.
+    def __init__(self, model, w, h):
+        try:
+            self.model = Model(model)
+        except OSError as e:
+            _missing(e, "Model", model, "model")
+        self.w, self.h = w, h
+        self.out_w, self.out_h = w * _SR_SCALE, h * _SR_SCALE
+        self.weight_scale = self.model.output_scale[0] * _SR_LOGIT_SCALE
+        self.weight_offset = self.model.output_zero_point[0] + _SR_LOGIT_OFFSET / self.model.output_scale[0]
+        self.weights = None
+
+    def _predict(self, features):
+        self.weights = self.model.predict([features], callback=_raw_outputs)[0][0]
+
+    def upsample(self, values, out=None):
+        # Upsamples (h, w) values with the last frame's weights: the measured values, or a
+        # copy scaled for drawing. Returns a (h * 4, w * 4) float array, or with out=, writes
+        # into a GRAYSCALE image (rounded and clamped to 0-255) and returns it.
+        return convex_upsample(values, self.weights, _SR_SCALE, scale=self.weight_scale,
+                               offset=self.weight_offset, out=out)
+
+
+class DepthSR(_ConvexSR):
+    # Upscales a time-of-flight sensor's depth 4x (the VL53L9CX's 54x42 zones to 216x168)
+    # with a depth super-resolution model. tof is the sensor, with the depth plane enabled.
+    # With color (a color sensor), align() aligns its images to the upscaled depth, using
+    # tof's intrinsics (IOCTL_TOF_GET_INTRINSICS) and the calibration file (JSON): the
+    # color image's size the calibration was made at, its focal length in pixels, its
+    # rotation from tof (a rotation vector, radians) and its translation from tof (x and
+    # y, mm). The model and calibration default to the sensor's in ROMFS
+    # (/rom/<sensor>_sr.tflite and /rom/<sensor>_calib.json).
+    def __init__(self, tof, color=None, model=None, calibration=None):
+        model, calibration = _tof_files(tof, model, calibration)
+        if color is not None and calibration is None:
+            raise ValueError("No calibration for this sensor, pass calibration=<path>")
+        super().__init__(model, tof.width(), tof.height())
+        self.tof = tof
+        enabled = tof.ioctl(csi.IOCTL_TOF_GET_ENABLED_PLANES)
+        if not enabled & csi.TOF_PLANE_DEPTH:
+            raise ValueError("Enable the depth plane")
+        planes = sum((enabled >> i) & 1 for i in range(32))
+        self.planes = np.zeros((self.h, self.w, planes), dtype=np.float)
+        self.depth = np.zeros((self.h, self.w), dtype=np.float)
+        self.far = self.depth
+        self.features = np.zeros((1, self.h, self.w, 3), dtype=np.float)
+        if color is not None:
+            import json
+
+            try:
+                with open(calibration) as f:
+                    cal = json.load(f)
+            except OSError as e:
+                _missing(e, "Calibration file", calibration, "calibration")
+            self._build_grid(color, cal)
+
+    def read(self):
+        # Reads a frame and runs the model. Returns the depth (h, w) in mm, 0 where there's
+        # no return. upsample() it, or a copy scaled for drawing.
+        self.tof.ioctl(csi.IOCTL_TOF_READ_PLANES, self.planes)
+        self.depth[:] = self.planes[:, :, 0]
+        # The model sees zones without a return as far: log depth, and its steps from the
+        # left and upper zones.
+        self.far = np.where(self.depth > 0, self.depth, _DEPTH_LOG_MAX)
+        logd = np.log(np.clip(self.far, _DEPTH_LOG_MIN, _DEPTH_LOG_MAX) / _DEPTH_LOG_MIN)
+        logd = logd / math.log(_DEPTH_LOG_MAX / _DEPTH_LOG_MIN)
+        f = self.features
+        f[0, :, :, 0] = logd
+        f[0, :, 1:, 1] = np.clip((logd[:, 1:] - logd[:, :-1]) * _DEPTH_SLOPE, -0.99, 0.99)
+        f[0, 1:, :, 2] = np.clip((logd[1:, :] - logd[:-1, :]) * _DEPTH_SLOPE, -0.99, 0.99)
+        self._predict(f)
+        return self.depth
+
+    def _build_grid(self, color, cal):
+        # The color pixel of each upscaled pixel for far objects (gx, gy), and the shift of
+        # near objects, which is divided by the distance (kx, ky). The calibration is scaled
+        # to the color sensor's resolution.
+        cx, cy, focal, distortion = self.tof.ioctl(csi.IOCTL_TOF_GET_INTRINSICS)
+        cal_w, cal_h = cal["size"]
+        sx, sy = color.width() / cal_w, color.height() / cal_h
+        f = cal["focal"]
+        tx, ty = cal["translation"]
+        # The rotation matrix from the rotation vector.
+        rx, ry, rz = cal["rotation"]
+        angle = math.sqrt(rx * rx + ry * ry + rz * rz)
+        x, y, z = (rx / angle, ry / angle, rz / angle) if angle else (0.0, 0.0, 1.0)
+        c, s = math.cos(angle), math.sin(angle)
+        r = ((c + x * x * (1 - c), x * y * (1 - c) - z * s, x * z * (1 - c) + y * s),
+             (y * x * (1 - c) + z * s, c + y * y * (1 - c), y * z * (1 - c) - x * s),
+             (z * x * (1 - c) - y * s, z * y * (1 - c) + x * s, c + z * z * (1 - c)))
+        oh, ow = self.out_h, self.out_w
+        self.gx = np.zeros((oh, ow), dtype=np.float)
+        self.gy = np.zeros((oh, ow), dtype=np.float)
+        self.kx = np.zeros((oh, ow), dtype=np.float)
+        self.ky = np.zeros((oh, ow), dtype=np.float)
+        self.grid = np.zeros((oh, ow, 2), dtype=np.float)
+        self.aligned = np.zeros((oh, ow, 3), dtype=np.float)
+        self.ones = np.ones((1, 1, _SR_SCALE * _SR_SCALE), dtype=np.float)
+        # The zone coordinates of the upscaled pixels' centers, from the optical center.
+        X = (np.arange(ow, dtype=np.float) + 0.5) / _SR_SCALE - 0.5 - cx
+        for j in range(oh):
+            Y = (j + 0.5) / _SR_SCALE - 0.5 - cy
+            # The pixel's direction through the lens, the distance is along it.
+            d = (X * X + Y * Y) * distortion + 1
+            u, v = X / (focal * d), Y / (focal * d)
+            n = 1 / np.sqrt(u * u + v * v + 1)
+            qx = (u * r[0][0] + v * r[0][1] + r[0][2]) * n
+            qy = (u * r[1][0] + v * r[1][1] + r[1][2]) * n
+            qz = (u * r[2][0] + v * r[2][1] + r[2][2]) * n
+            # The color pixel centers are integers.
+            self.gx[j] = (qx / qz * f + cal_w / 2) * sx - 0.5
+            self.gy[j] = (qy / qz * f + cal_h / 2) * sy - 0.5
+            self.kx[j] = (f * tx * sx) / qz
+            self.ky[j] = (f * ty * sy) / qz
+
+    def align(self, img):
+        # Aligns a color image to the last frame's upscaled depth. Returns a (h * 4, w * 4, 3)
+        # float array of 0 to 1. Near objects are shifted between the sensors, by the
+        # inverse of their distance.
+        inverse = depth_to_space((1 / self.far).reshape((self.h, self.w, 1)) * self.ones, _SR_SCALE)
+        self.grid[:, :, 0] = self.gx + self.kx * inverse
+        self.grid[:, :, 1] = self.gy + self.ky * inverse
+        grid_sample(img, self.grid, self.aligned)
+        return self.aligned
+

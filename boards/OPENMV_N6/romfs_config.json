@@ -75,6 +75,10 @@
       "profile": "default"
     },
     {
+      "type": "data",
+      "path": "{TOP}/lib/models/vl53l9cx_calib.json"
+    },
+    {
       "type": "haar",
       "path": "{TOP}/lib/haar/haarcascade_eye.xml",
       "stages": 0
