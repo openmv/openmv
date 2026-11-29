@@ -185,7 +185,7 @@ pixformat_t imlib_bayer_shift(pixformat_t pixfmt, int x, int y, bool transpose) 
             } else if (shift_down) {
                 return PIXFORMAT_BAYER_RGGB;
             } else {
-                return pixfmt;
+                return transpose ? PIXFORMAT_BAYER_GRBG : pixfmt;
             }
         }
         case PIXFORMAT_BAYER_GRBG: {
@@ -196,7 +196,7 @@ pixformat_t imlib_bayer_shift(pixformat_t pixfmt, int x, int y, bool transpose) 
             } else if (shift_down) {
                 return PIXFORMAT_BAYER_BGGR;
             } else {
-                return pixfmt;
+                return transpose ? PIXFORMAT_BAYER_GBRG : pixfmt;
             }
         }
         case PIXFORMAT_BAYER_RGGB: {
