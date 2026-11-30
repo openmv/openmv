@@ -42,11 +42,11 @@
           "write_power": 16.201
         },
         "offset": {
-          "value": "0x34200000",
+          "value": "0x34201000",
           "magnitude": "BYTES"
         },
         "size": {
-          "value": "448",
+          "value": "444",
           "magnitude": "KBYTES"
         }
       },
@@ -112,7 +112,7 @@
           "magnitude": "BYTES"
         },
         "size": {
-          "value": "448",
+          "value": "444",
           "magnitude": "KBYTES"
         }
       },

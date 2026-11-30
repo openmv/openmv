@@ -171,6 +171,9 @@
 #define OMV_UMA_BLOCK2_MEMORY               DTCM   // DTCM UMA pool.
 #define OMV_UMA_BLOCK2_SIZE                 (128K)
 #define OMV_UMA_BLOCK2_FLAGS                (UMA_DTCM)
+// Note: the allocator's control block (about 3.2K) sits at the start of this pool and a
+// sentinel at its end, so lib/stai/scripts/stm32n6.mpool keeps NPU buffers 4K away
+// from both ends. Keep the two in step if either changes.
 #define OMV_UMA_BLOCK3_MEMORY               SRAM3 // NPU AXI SRAM pool.
 #define OMV_UMA_BLOCK3_SIZE                 (1792K)
 #define OMV_UMA_BLOCK3_FLAGS                (UMA_FAST | UMA_DTCM | UMA_TRANSIENT)
