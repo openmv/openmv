@@ -1003,6 +1003,8 @@ static mp_obj_t py_image_to(pixformat_t pixfmt, mp_rom_obj_t default_color_palet
     }
 
     uint32_t size = image_size(&dst_img);
+    image_t *draw_src = src_img;
+    image_t src_copy;
 
     if (args[ARG_copy_to_fb].u_bool) {
         // Convert to FB.
@@ -1016,6 +1018,16 @@ static mp_obj_t py_image_to(pixformat_t pixfmt, mp_rom_obj_t default_color_palet
         bool is_fb = py_helper_is_equal_to_framebuffer(src_img);
         size_t buf_size = is_fb ? framebuffer_get_buffer_size(fb) : image_size(src_img);
         if (is_fb && size > buf_size) {
+            // Resizing reallocates the frame buffer and resets its queues: the source, at
+            // src_img->data, is then in freed memory that the new buffers' bookkeeping can
+            // overwrite, and no longer in the frame buffer. Draw from a copy of the source
+            // into the resized frame buffer's buffer.
+            if (!dst_img.is_compressed) {
+                src_copy = *src_img;
+                src_copy.data = uma_malloc(image_size(src_img), UMA_CACHE);
+                memcpy(src_copy.data, src_img->data, image_size(src_img));
+                draw_src = &src_copy;
+            }
             // Resize the framebuffer to fit the scaled image.
             for (size_t i = fb->buf_count; i > 0; i--) {
                 if (!framebuffer_resize(fb, i, size)) {
@@ -1023,9 +1035,16 @@ static mp_obj_t py_image_to(pixformat_t pixfmt, mp_rom_obj_t default_color_palet
                 }
             }
             buf_size = framebuffer_get_buffer_size(fb);
+            PY_ASSERT_TRUE_MSG((size <= buf_size), "The image doesn't fit in the frame buffer!");
+            vbuffer_t *buffer = framebuffer_acquire(fb, FB_FLAG_FREE | FB_FLAG_PEEK);
+            PY_ASSERT_TRUE_MSG(buffer, "No free buffers!");
+            dst_img.data = buffer->data;
+            // The image's buffer becomes the frame buffer's (used) one.
+            framebuffer_release(fb, FB_FLAG_FREE);
+        } else {
+            PY_ASSERT_TRUE_MSG((size <= buf_size), "The image doesn't fit in the frame buffer!");
+            dst_img.data = src_img->data;
         }
-        PY_ASSERT_TRUE_MSG((size <= buf_size), "The image doesn't fit in the frame buffer!");
-        dst_img.data = src_img->data;
     }
 
     if (dst_img.is_compressed) {
@@ -1034,9 +1053,12 @@ static mp_obj_t py_image_to(pixformat_t pixfmt, mp_rom_obj_t default_color_palet
             uma_free(dst_img_tmp.data);
         }
     } else {
-        imlib_draw_image(&dst_img, src_img, 0, 0, x_scale, y_scale, &roi,
+        imlib_draw_image(&dst_img, draw_src, 0, 0, x_scale, y_scale, &roi,
                          args[ARG_channel].u_int, args[ARG_alpha].u_int, color_palette, alpha_palette,
                          args[ARG_hint].u_int, transform, NULL, NULL, NULL);
+        if (draw_src != src_img) {
+            uma_free(src_copy.data);
+        }
     }
 
     if ((!args[ARG_copy_to_fb].u_bool) && (!args[ARG_copy].u_bool)) {
