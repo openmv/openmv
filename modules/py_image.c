@@ -1050,7 +1050,10 @@ static mp_obj_t py_image_to(pixformat_t pixfmt, mp_rom_obj_t default_color_palet
     if (dst_img.is_compressed) {
         if (dst_img.data != dst_img_tmp.data) {
             memcpy(dst_img.data, dst_img_tmp.data, dst_img.size);
-            uma_free(dst_img_tmp.data);
+            // A plain copy of a compressed image uses the source's data, which isn't ours to free.
+            if (dst_img_tmp.data != src_img->data) {
+                uma_free(dst_img_tmp.data);
+            }
         }
     } else {
         imlib_draw_image(&dst_img, draw_src, 0, 0, x_scale, y_scale, &roi,
