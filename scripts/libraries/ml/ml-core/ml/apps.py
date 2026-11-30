@@ -530,3 +530,74 @@ def _rest(text, sent):
     if text.startswith(sent):
         return text[len(sent):]
     return " ".join(text.split()[len(sent.split()):])
+
+
+# Keyword spotting with Arm's Keyword Transformer (KWT-1, A16W8, ExecuTorch, Ethos-U85).
+#
+# The model recognizes 10 words (yes, no, up, down, left, right, on, off, stop, go), plus
+# silence and unknown words, in 1 s of 16 kHz audio. It takes 98 frames of 80 log-mel features
+# (TensorFlow style: 30 ms window in a 512-point FFT, 10 ms hop, magnitude, 20 Hz to 7.6 kHz),
+# and returns 12 logits. The features' DCT to MFCCs is part of the model.
+_KWT_WIN = const(480)
+_KWT_HOP = const(160)
+_KWT_N_MELS = const(80)
+_KWT_FRAMES = const(98)
+_KWT_SAMPLES = const((_KWT_FRAMES - 1) * _KWT_HOP + _KWT_WIN)
+
+
+class KWT:
+    def __init__(self, path="/rom/kwt.pte"):
+        from ml import LogMel  # Only on boards with the ML ops.
+
+        self.model = Model(path)
+        self.labels = self.model.labels
+        self.logmel = LogMel(_KWT_N_MELS, n_fft=512, hop=_KWT_HOP, win_length=_KWT_WIN, power=1,
+                             f_min=20, f_max=7600, tf=True)
+        self.feats = np.zeros((_KWT_FRAMES, _KWT_N_MELS), dtype=np.float)
+
+    def _scores(self):
+        # Runs the model on the features, and returns the probabilities of the labels.
+        x = self.model.predict([self.feats.reshape((1, _KWT_FRAMES, _KWT_N_MELS))])[0].flatten()
+        x = np.exp(x - np.max(x))
+        return x / np.sum(x)
+
+    def predict(self, pcm):
+        # Returns the probabilities of the labels for 1 s of 16 kHz float PCM samples in [-1, 1).
+        if len(pcm) < _KWT_SAMPLES:
+            raise ValueError("pcm must be at least %d samples" % _KWT_SAMPLES)
+        self.logmel(pcm, self.feats)
+        return self._scores()
+
+    def listen(self, threshold=0.8, every=20, holdoff=1.0, gain_db=24):
+        # Listens to the microphone, and yields (label, score) when a word is heard.
+        #
+        # Features are computed every 10 ms over the last 1 s of audio, and the model runs every
+        # `every` frames. A word is reported when its probability is at least `threshold`;
+        # after that, words are not reported for `holdoff` seconds, so a word is reported once.
+        audio.init(channels=1, frequency=16000, gain_db=gain_db, highpass=0.9883,
+                   samples=_KWT_HOP, buffers=64, overflow=False)
+        win = np.zeros(_KWT_WIN, dtype=np.float)
+        count = 0
+        quiet = 0
+        audio.start_streaming(None)
+        try:
+            while True:
+                x = np.frombuffer(audio.get_buffer(timeout=1000), dtype=np.int16) / 32768.0
+                count += 1
+                if count < 50:
+                    continue  # Skips the first 0.5 s: capture start transient.
+                win[:_KWT_WIN - _KWT_HOP] = win[_KWT_HOP:]
+                win[_KWT_WIN - _KWT_HOP:] = x
+                self.feats[:-1] = self.feats[1:]
+                self.logmel(win, self.feats, _KWT_FRAMES - 1)
+                if quiet:
+                    quiet -= 1
+                if count % every or count < 50 + _KWT_FRAMES:
+                    continue
+                scores = self._scores()
+                best = int(np.argmax(scores))
+                if best >= 2 and scores[best] >= threshold and not quiet:
+                    quiet = int(holdoff * 100)
+                    yield self.labels[best], float(scores[best])
+        finally:
+            audio.stop_streaming()

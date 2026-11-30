@@ -12,6 +12,15 @@
       "path": "{TOP}/lib/models/conformer.txt"
     },
     {
+      "type": "data",
+      "path": "{TOP}/lib/models/kwt.pte",
+      "alignment": 32
+    },
+    {
+      "type": "txt",
+      "path": "{TOP}/lib/models/kwt.txt"
+    },
+    {
       "type": "tflite",
       "path": "{TOP}/lib/models/micro_speech.tflite",
       "alignment": 16,
