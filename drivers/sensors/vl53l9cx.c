@@ -82,6 +82,16 @@
 #define VL53L9CX_CALIB_GLOBAL           (0x120)
 #define VL53L9CX_CALIB_W                (54)
 #define VL53L9CX_CALIB_H                (42)
+// The residual offset of the receiver lens' optical center from the array's
+// center, in the same data, in SPADs (3-bit signed, in half SPADs).
+#define VL53L9CX_CALIB_CENTER_X         (0x53E)
+#define VL53L9CX_CALIB_CENTER_Y         (0x53F)
+
+// The receiver lens (ST's model): its effective focal length and the SPAD
+// pitch in um, and its distortion with 2x2 binning, per zone squared.
+#define VL53L9CX_LENS_EFL_UM            (2428.16f)
+#define VL53L9CX_LENS_SPAD_UM           (10.17f)
+#define VL53L9CX_LENS_DISTORTION        (-0.00015f)
 
 // Effective SPAD count for each DSS index, per context.
 #define VL53L9CX_DSS_SPADS_SHORT        (0x0624)
@@ -139,6 +149,11 @@ typedef struct vl53l9cx_calib {
     int8_t offsets[VL53L9CX_CALIB_W * VL53L9CX_CALIB_H];
 } vl53l9cx_calib_t;
 
+// Decodes a 3-bit signed offset in half SPADs.
+static float calib_center(uint8_t v) {
+    return ((v & 0x3) / 2.0f) - ((v & 0x4) ? 2.0f : 0.0f);
+}
+
 typedef struct vl53l9cx_state {
     const vl53l9cx_binning_t *binning;
     vl53l9_context_t context;
@@ -156,6 +171,10 @@ typedef struct vl53l9cx_state {
     vbuffer_t *frame;
     // Allocated while streaming, and freed on abort.
     vl53l9cx_calib_t *calib;
+    // The lens' optical center offset in SPADs, read at reset.
+    bool lens_read;
+    float lens_x;
+    float lens_y;
 } vl53l9cx_state_t;
 
 // A region of the readout, see get_view().
@@ -329,6 +348,17 @@ static const uint16_t *plane(omv_csi_t *csi, size_t index) {
     return (const uint16_t *) state->frame->data + plane_size(csi) * index;
 }
 
+// Whether the readout is mirrored and flipped. The receiver's lens turns the
+// image upside down however the sensor is mounted, so it's mirrored and flipped
+// by default, and hmirror and vflip are from upright.
+static bool is_hmirror(omv_csi_t *csi) {
+    return !csi->hmirror;
+}
+
+static bool is_vflip(omv_csi_t *csi) {
+    return !csi->vflip;
+}
+
 // Gets the view of the readout that a frame shows: the binning's crop,
 // flipped, windowed, then transposed. Output pixel (x, y) is the readout
 // zone origin + x * x_stride + y * y_stride, for the planes, the DSS
@@ -337,10 +367,12 @@ static void get_view(omv_csi_t *csi, vl53l9cx_view_t *view) {
     vl53l9cx_state_t *state = csi->priv;
     const vl53l9cx_binning_t *binning = state->binning;
     int32_t stride = binning->w;
-    int32_t col_stride = csi->hmirror ? -1 : 1;
-    int32_t row_stride = csi->vflip ? -stride : stride;
-    int32_t col = binning->crop_x + (csi->hmirror ? (binning->crop_w - 1 - csi->fb->x) : csi->fb->x);
-    int32_t row = binning->crop_y + (csi->vflip ? (binning->crop_h - 1 - csi->fb->y) : csi->fb->y);
+    bool hmirror = is_hmirror(csi);
+    bool vflip = is_vflip(csi);
+    int32_t col_stride = hmirror ? -1 : 1;
+    int32_t row_stride = vflip ? -stride : stride;
+    int32_t col = binning->crop_x + (hmirror ? (binning->crop_w - 1 - csi->fb->x) : csi->fb->x);
+    int32_t row = binning->crop_y + (vflip ? (binning->crop_h - 1 - csi->fb->y) : csi->fb->y);
 
     view->origin = row * stride + col;
     view->x_stride = csi->transpose ? row_stride : col_stride;
@@ -367,6 +399,27 @@ static int wait_state(omv_csi_t *csi, uint8_t fsm) {
             vl53l9_get_frame(csi, NULL, 0);
         }
     }
+}
+
+// Reads the lens' optical center offset. Must be called in standby.
+static int read_lens(omv_csi_t *csi) {
+    vl53l9cx_state_t *state = csi->priv;
+    uint8_t *buf = uma_malloc(VL53L9CX_CALIB_SIZE, UMA_FAST | UMA_MAYBE);
+
+    if (buf == NULL) {
+        return -1;
+    }
+
+    int ret = vl53l9_get_calib_data(csi, buf);
+
+    if (ret == 0) {
+        state->lens_x = calib_center(buf[VL53L9CX_CALIB_CENTER_X]);
+        state->lens_y = calib_center(buf[VL53L9CX_CALIB_CENTER_Y]);
+        state->lens_read = true;
+    }
+
+    uma_free(buf);
+    return ret;
 }
 
 // Must be called in standby.
@@ -883,6 +936,41 @@ static int ioctl(omv_csi_t *csi, int request, void *arg) {
             ret = reconfigure(csi);
             break;
         }
+        case OMV_CSI_IOCTL_TOF_GET_INTRINSICS: {
+            const vl53l9cx_binning_t *b = state->binning;
+            // A zone is 2 * binning SPADs across. The optical center is the
+            // readout's center moved by the offset, less the crop.
+            float spads = 2.0f * b->binning;
+            if (!state->lens_read) {
+                ret = -1;
+                break;
+            }
+            a->intrinsics.cx = ((b->w * b->binning + state->lens_x) / spads) - 0.5f - b->crop_x;
+            a->intrinsics.cy = ((b->h * b->binning + state->lens_y) / spads) - 0.5f - b->crop_y;
+            // In the image's coordinates, as get_view() reads it: mirrored,
+            // from the window's origin, and transposed.
+            if (is_hmirror(csi)) {
+                a->intrinsics.cx = (b->crop_w - 1) - a->intrinsics.cx;
+            }
+            if (is_vflip(csi)) {
+                a->intrinsics.cy = (b->crop_h - 1) - a->intrinsics.cy;
+            }
+            a->intrinsics.cx -= csi->fb->x;
+            a->intrinsics.cy -= csi->fb->y;
+            if (csi->transpose) {
+                float t = a->intrinsics.cx;
+                a->intrinsics.cx = a->intrinsics.cy;
+                a->intrinsics.cy = t;
+            }
+            a->intrinsics.focal = VL53L9CX_LENS_EFL_UM / (VL53L9CX_LENS_SPAD_UM * spads);
+            // ST scales the distortion with the binning this way, for zones.
+            float scale = 1.0f;
+            if (b->binning != 2) {
+                scale = fabsf(M_SQRT2 * ((b->binning * b->binning / 4.0f) - (b->binning / 2.0f)));
+            }
+            a->intrinsics.distortion = VL53L9CX_LENS_DISTORTION * scale;
+            break;
+        }
         case OMV_CSI_IOCTL_TOF_GET_MODE: {
             a->ivalue = (state->context == VL53L9_CONTEXT_LONG) ? OMV_CSI_TOF_MODE_RANGE : OMV_CSI_TOF_MODE_PRECISION;
             break;
@@ -995,6 +1083,8 @@ static int reset(omv_csi_t *csi) {
         return OMV_CSI_ERROR_CTL_FAILED;
     }
 
+    // The lens' calibration isn't needed to stream, it's only reported.
+    read_lens(csi);
     return 0;
 }
 
