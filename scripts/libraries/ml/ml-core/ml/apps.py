@@ -161,11 +161,6 @@ def _missing(e, what, path, arg):
     raise OSError(errno.ENOENT, "%s %s not found, %s" % (what, path, how))
 
 
-def _raw_outputs(model, inputs, outputs):
-    # The int8 outputs as they are, they're converted to float when used.
-    return outputs
-
-
 class _ConvexSR:
     # A super-resolution model that predicts, for each output pixel, blend weights over the
     # 3x3 neighboring input pixels: the output is a weighted average of the measured values.
@@ -179,17 +174,40 @@ class _ConvexSR:
         self.out_w, self.out_h = w * _SR_SCALE, h * _SR_SCALE
         self.weight_scale = self.model.output_scale[0] * _SR_LOGIT_SCALE
         self.weight_offset = self.model.output_zero_point[0] + _SR_LOGIT_OFFSET / self.model.output_scale[0]
-        self.weights = None
+        self._planes = self._out = None
+        # Bound once, as it's passed to predict() every frame.
+        self._callback = self._upsample
 
-    def _predict(self, features):
-        self.weights = self.model.predict([features], callback=_raw_outputs)[0][0]
+    def _upsample(self, model, inputs, outputs):
+        # Runs in predict(), while the model's output (the weights) is valid: it's in
+        # memory that's reused once predict() returns.
+        weights = outputs[0][0]
+        return [convex_upsample(p, weights, _SR_SCALE, scale=self.weight_scale,
+                                offset=self.weight_offset, out=o)
+                for p, o in zip(self._planes, self._out)]
 
-    def upsample(self, values, out=None):
-        # Upsamples (h, w) values with the last frame's weights: the measured values, or a
-        # copy scaled for drawing. Returns a (h * 4, w * 4) float array, or with out=, writes
-        # into a GRAYSCALE image (rounded and clamped to 0-255) and returns it.
-        return convex_upsample(values, self.weights, _SR_SCALE, scale=self.weight_scale,
-                               offset=self.weight_offset, out=out)
+    def upsample(self, values, *planes, out=None):
+        # Upsamples each (h, w) plane (e.g. the signal, or a copy mapped for drawing, or
+        # without planes, values) with the weights the model predicts from values (a frame
+        # from read()). Each call runs the model, so pass all of a frame's planes in one
+        # call. Returns a (h * 4, w * 4) float array per plane, or with out= (a GRAYSCALE
+        # image or None per plane), writes into the images (rounded and clamped to 0-255).
+        # Returns one plane's result, or a tuple of them.
+        if not planes:
+            planes = (values,)
+        if len(planes) == 1:
+            out = (out,)
+        elif out is None:
+            out = (None,) * len(planes)
+        elif len(out) != len(planes):
+            raise ValueError("Expected an out per plane")
+        self._planes, self._out = planes, out
+        try:
+            result = self.model.predict([self._features(values)], callback=self._callback)
+        finally:
+            # Don't keep the planes and images alive.
+            self._planes = self._out = None
+        return result[0] if len(planes) == 1 else tuple(result)
 
 
 class DepthSR(_ConvexSR):
@@ -213,7 +231,6 @@ class DepthSR(_ConvexSR):
         planes = sum((enabled >> i) & 1 for i in range(32))
         self.planes = np.zeros((self.h, self.w, planes), dtype=np.float)
         self.depth = np.zeros((self.h, self.w), dtype=np.float)
-        self.far = self.depth
         self.features = np.zeros((1, self.h, self.w, 3), dtype=np.float)
         if color is not None:
             import json
@@ -226,21 +243,24 @@ class DepthSR(_ConvexSR):
             self._build_grid(color, cal)
 
     def read(self):
-        # Reads a frame and runs the model. Returns the depth (h, w) in mm, 0 where there's
-        # no return. upsample() it, or a copy scaled for drawing.
+        # Reads a frame. Returns the depth (h, w) in mm, 0 where there's no return, in an
+        # array the next read() overwrites. Pass it to upsample(), with the planes to
+        # upsample (e.g. a copy mapped for drawing), and to align().
         self.tof.ioctl(csi.IOCTL_TOF_READ_PLANES, self.planes)
         self.depth[:] = self.planes[:, :, 0]
+        return self.depth
+
+    def _features(self, depth):
         # The model sees zones without a return as far: log depth, and its steps from the
         # left and upper zones.
-        self.far = np.where(self.depth > 0, self.depth, _DEPTH_LOG_MAX)
-        logd = np.log(np.clip(self.far, _DEPTH_LOG_MIN, _DEPTH_LOG_MAX) / _DEPTH_LOG_MIN)
+        far = np.where(depth > 0, depth, _DEPTH_LOG_MAX)
+        logd = np.log(np.clip(far, _DEPTH_LOG_MIN, _DEPTH_LOG_MAX) / _DEPTH_LOG_MIN)
         logd = logd / math.log(_DEPTH_LOG_MAX / _DEPTH_LOG_MIN)
         f = self.features
         f[0, :, :, 0] = logd
         f[0, :, 1:, 1] = np.clip((logd[:, 1:] - logd[:, :-1]) * _DEPTH_SLOPE, -0.99, 0.99)
         f[0, 1:, :, 2] = np.clip((logd[1:, :] - logd[:-1, :]) * _DEPTH_SLOPE, -0.99, 0.99)
-        self._predict(f)
-        return self.depth
+        return f
 
     def _build_grid(self, color, cal):
         # The color pixel of each upscaled pixel for far objects (gx, gy), and the shift of
@@ -284,11 +304,12 @@ class DepthSR(_ConvexSR):
             self.kx[j] = (f * tx * sx) / qz
             self.ky[j] = (f * ty * sy) / qz
 
-    def align(self, img):
-        # Aligns a color image to the last frame's upscaled depth. Returns a (h * 4, w * 4, 3)
-        # float array of 0 to 1. Near objects are shifted between the sensors, by the
-        # inverse of their distance.
-        inverse = depth_to_space((1 / self.far).reshape((self.h, self.w, 1)) * self.ones, _SR_SCALE)
+    def align(self, depth, img):
+        # Aligns a color image to depth (a frame from read()), upscaled. Returns a
+        # (h * 4, w * 4, 3) float array of 0 to 1. Near objects are shifted between the
+        # sensors, by the inverse of their distance; zones without a return count as far.
+        far = np.where(depth > 0, depth, _DEPTH_LOG_MAX)
+        inverse = depth_to_space((1 / far).reshape((self.h, self.w, 1)) * self.ones, _SR_SCALE)
         self.grid[:, :, 0] = self.gx + self.kx * inverse
         self.grid[:, :, 1] = self.gy + self.ky * inverse
         grid_sample(img, self.grid, self.aligned)
@@ -307,12 +328,14 @@ class ThermalSR(_ConvexSR):
         lepton.snapshot(frames=2)
 
     def read(self):
-        # Reads a frame and runs the model. Returns the temperatures (h, w) in Celsius.
-        # upsample() them, or a copy scaled for drawing.
+        # Reads a frame. Returns the temperatures (h, w) in Celsius. Pass them to upsample(),
+        # with the planes to upsample, e.g. a copy mapped for drawing.
         self.lepton.ioctl(csi.IOCTL_LEPTON_READ_TEMPS, self.temps)
+        return self.temps
+
+    def _features(self, temps):
         # The temperatures normalized by the frame's mean and std, the model computes the
         # steps between pixels itself.
-        k = 1 / (4 * max(np.std(self.temps), _THERMAL_MIN_STD))
-        self.features[0, :, :, 0] = np.clip((self.temps - np.mean(self.temps)) * k, -1, 1)
-        self._predict(self.features)
-        return self.temps
+        k = 1 / (4 * max(np.std(temps), _THERMAL_MIN_STD))
+        self.features[0, :, :, 0] = np.clip((temps - np.mean(temps)) * k, -1, 1)
+        return self.features
