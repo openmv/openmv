@@ -2243,12 +2243,14 @@ static inline v128_t vrgb_pixels_to_grayscale(vrgb_pixels_t pixels) {
 // Returns pixels.b = MSB [0, B1, 0, B0] LSB pixels where each pixel is 8-bits.
 static inline vrgb_pixels_t vrgb_rgb565_to_pixels888(v128_t rgb565) {
     vrgb_pixels_t pixels;
+    // The 32-bit shifts that replicate the top bits also shift the upper pixel into the top of
+    // the lower pixel's 16 bits, so they're masked to keep the upper bytes zero.
     pixels.r = vand_u32(vlsr_u32(rgb565, 8), vdup_u16(0xf8));
-    pixels.r = vorr_u32(pixels.r, vlsr_u32(pixels.r, 5));
+    pixels.r = vorr_u32(pixels.r, vand_u32(vlsr_u32(pixels.r, 5), vdup_u16(0x07)));
     pixels.g = vand_u32(vlsr_u32(rgb565, 3), vdup_u16(0xfc));
-    pixels.g = vorr_u32(pixels.g, vlsr_u32(pixels.g, 6));
+    pixels.g = vorr_u32(pixels.g, vand_u32(vlsr_u32(pixels.g, 6), vdup_u16(0x03)));
     pixels.b = vand_u32(vlsl_u32(rgb565, 3), vdup_u16(0xf8));
-    pixels.b = vorr_u32(pixels.b, vlsr_u32(pixels.b, 5));
+    pixels.b = vorr_u32(pixels.b, vand_u32(vlsr_u32(pixels.b, 5), vdup_u16(0x07)));
     return pixels;
 }
 
