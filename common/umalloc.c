@@ -96,6 +96,7 @@ void uma_pool_add(void *mem, size_t size, uint32_t flags) {
     p->free = usable;
     p->persist = 0;
     p->peak = 0;
+    p->acquired = false;
 }
 
 uma_pool_t *uma_pool_find(const void *ptr, size_t size, uint32_t flags) {
@@ -121,6 +122,10 @@ uma_pool_t *uma_pool_find(const void *ptr, size_t size, uint32_t flags) {
         // Match on pool attributes only.
         uint32_t attrs = uma_pools[i].flags & UMA_MEM_ATTR_MASK;
 
+        // An acquired pool's allocator metadata may have been overwritten.
+        if (uma_pools[i].acquired) {
+            continue;
+        }
         if (tlsf_alloc_size_max(uma_pools[i].tlsf) < size) {
             continue;
         }
@@ -341,13 +346,14 @@ void uma_transient_acquire(void) {
             SCB_InvalidateDCache_by_Addr((void *) p->base, p->end - p->base);
         }
         #endif
+        p->acquired = true;
     }
 }
 
 void uma_transient_release(void) {
     for (int i = 0; i < uma_num_pools; i++) {
         uma_pool_t *p = &uma_pools[i];
-        if (!(p->flags & UMA_TRANSIENT)) {
+        if (!(p->flags & UMA_TRANSIENT) || !p->acquired) {
             continue;
         }
         #ifdef __DCACHE_PRESENT
@@ -364,6 +370,7 @@ void uma_transient_release(void) {
         p->free = p->size;
         p->persist = 0;
         p->peak = 0;
+        p->acquired = false;
     }
 }
 
@@ -380,6 +387,9 @@ void uma_collect(void) {
         return;
     }
     for (int i = 0; i < uma_num_pools; i++) {
+        if (uma_pools[i].acquired) {
+            continue;
+        }
         size_t nblocks = 0;
         size_t freed = tlsf_collect(uma_pools[i].tlsf, &nblocks);
         uma_pools[i].free += freed;
