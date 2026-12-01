@@ -182,6 +182,8 @@ class _ConvexSR:
         self.weights = None
 
     def _predict(self, features):
+        # The weights are used in place. That's safe for ThermalSR, whose output is in the
+        # model's own external RAM. DepthSR copies its weights, see _copy_weights().
         self.weights = self.model.predict([features], callback=_raw_outputs)[0][0]
 
     def upsample(self, values, out=None):
@@ -206,6 +208,10 @@ class DepthSR(_ConvexSR):
         if color is not None and calibration is None:
             raise ValueError("No calibration for this sensor, pass calibration=<path>")
         super().__init__(model, tof.width(), tof.height())
+        # The model's output is in NPU RAM, which other models and allocations can use once
+        # predict() returns, so the weights are copied out of it before then.
+        self.weights = np.zeros(self.model.output_shape[0][1:], dtype=np.int8)
+        self._weight_bytes = self.weights.tobytes()
         self.tof = tof
         enabled = tof.ioctl(csi.IOCTL_TOF_GET_ENABLED_PLANES)
         if not enabled & csi.TOF_PLANE_DEPTH:
@@ -224,6 +230,13 @@ class DepthSR(_ConvexSR):
             except OSError as e:
                 _missing(e, "Calibration file", calibration, "calibration")
             self._build_grid(color, cal)
+
+    def _copy_weights(self, model, inputs, outputs):
+        # A byte copy, which is much faster than copying the array with ulab.
+        self._weight_bytes[:] = outputs[0].tobytes()
+
+    def _predict(self, features):
+        self.model.predict([features], callback=self._copy_weights)
 
     def read(self):
         # Reads a frame and runs the model. Returns the depth (h, w) in mm, 0 where there's
