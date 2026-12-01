@@ -49,6 +49,7 @@ extern unsigned char OMV_BOARD_UID_ADDR[12];    // Unique address.
 
 // JPEG configuration.
 #define OMV_JPEG_CODEC_ENABLE           (0)
+#define OMV_VENC_CODEC_ENABLE           (CORE_M55_HP)
 #define OMV_JPEG_QUALITY_LOW            (50)
 #define OMV_JPEG_QUALITY_HIGH           (68)
 #define OMV_JPEG_QUALITY_THRESHOLD      (320 * 240 * 2)
