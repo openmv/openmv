@@ -1242,6 +1242,8 @@ void imlib_debayer_image_awb(image_t *dst, image_t *src, bool fast, float r_gain
 pixformat_t imlib_yuv_shift(pixformat_t pixfmt, int x);
 void imlib_deyuv_line(int x_start, int x_end, int y_row, void *dst_row_ptr, pixformat_t pixfmt, image_t *src);
 void imlib_deyuv_image(image_t *dst, image_t *src);
+void imlib_rgb565_to_nv12_rows(const uint16_t *row0, const uint16_t *row1, int n,
+                               uint8_t *y0, uint8_t *y1, uint8_t *uv);
 
 /* Color space functions */
 int8_t imlib_rgb565_to_l(uint16_t pixel);

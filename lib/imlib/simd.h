@@ -546,7 +546,10 @@ static inline v128_t vmov_u16_narrow_u8_hi(v128_t v0, v128_t v1) {
 }
 
 #if (__ARM_ARCH >= 8)
-#define vusat_s16_narrow_u8_lo(v0, v1, shift) ((v128_t) vqshrunbq_n_s16(v0.u8, v1.s16, shift))
+// The shifting instruction takes a shift of 1 to 8, a shift of 0 uses the plain saturating move.
+#define vusat_s16_narrow_u8_lo(v0, v1, shift)                               \
+    ((v128_t) __builtin_choose_expr((shift) == 0, vqmovunbq(v0.u8, v1.s16), \
+                                    vqshrunbq_n_s16(v0.u8, v1.s16, (shift) ? (shift) : 1)))
 #elif (__ARM_ARCH >= 7)
 #define vusat_s16_narrow_u8_lo(v0, v1, shift) ({                      \
         uint32_t _t0 = __USAT16((v1).u32[0], 8 + (shift)) >> (shift); \
@@ -561,7 +564,9 @@ static inline v128_t vmov_u16_narrow_u8_hi(v128_t v0, v128_t v1) {
 #endif
 
 #if (__ARM_ARCH >= 8)
-#define vusat_s16_narrow_u8_hi(v0, v1, shift) ((v128_t) vqshruntq_n_s16(v0.u8, v1.s16, shift))
+#define vusat_s16_narrow_u8_hi(v0, v1, shift)                               \
+    ((v128_t) __builtin_choose_expr((shift) == 0, vqmovuntq(v0.u8, v1.s16), \
+                                    vqshruntq_n_s16(v0.u8, v1.s16, (shift) ? (shift) : 1)))
 #elif (__ARM_ARCH >= 7)
 #define vusat_s16_narrow_u8_hi(v0, v1, shift) ({                            \
         uint32_t _t0 = __USAT16((v1).u32[0], 8 + (shift)) << (8 - (shift)); \
@@ -2243,12 +2248,14 @@ static inline v128_t vrgb_pixels_to_grayscale(vrgb_pixels_t pixels) {
 // Returns pixels.b = MSB [0, B1, 0, B0] LSB pixels where each pixel is 8-bits.
 static inline vrgb_pixels_t vrgb_rgb565_to_pixels888(v128_t rgb565) {
     vrgb_pixels_t pixels;
+    // The 32-bit shifts that replicate the top bits also shift the upper pixel into the top of
+    // the lower pixel's 16 bits, so they're masked to keep the upper bytes zero.
     pixels.r = vand_u32(vlsr_u32(rgb565, 8), vdup_u16(0xf8));
-    pixels.r = vorr_u32(pixels.r, vlsr_u32(pixels.r, 5));
+    pixels.r = vorr_u32(pixels.r, vand_u32(vlsr_u32(pixels.r, 5), vdup_u16(0x07)));
     pixels.g = vand_u32(vlsr_u32(rgb565, 3), vdup_u16(0xfc));
-    pixels.g = vorr_u32(pixels.g, vlsr_u32(pixels.g, 6));
+    pixels.g = vorr_u32(pixels.g, vand_u32(vlsr_u32(pixels.g, 6), vdup_u16(0x03)));
     pixels.b = vand_u32(vlsl_u32(rgb565, 3), vdup_u16(0xf8));
-    pixels.b = vorr_u32(pixels.b, vlsr_u32(pixels.b, 5));
+    pixels.b = vorr_u32(pixels.b, vand_u32(vlsr_u32(pixels.b, 5), vdup_u16(0x07)));
     return pixels;
 }
 
