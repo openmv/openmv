@@ -1021,21 +1021,43 @@ static mp_obj_t py_image_to(pixformat_t pixfmt, mp_rom_obj_t default_color_palet
             // Resizing reallocates the frame buffer and resets its queues: the source, at
             // src_img->data, is then in freed memory that the new buffers' bookkeeping can
             // overwrite, and no longer in the frame buffer. Draw from a copy of the source
-            // into the resized frame buffer's buffer.
+            // into the resized frame buffer's buffer, and restore the source from it if the
+            // frame buffer can't grow.
+            size_t src_size = image_size(src_img);
+            src_copy = *src_img;
+            src_copy.data = uma_malloc(src_size, UMA_CACHE);
+            memcpy(src_copy.data, src_img->data, src_size);
             if (!dst_img.is_compressed) {
-                src_copy = *src_img;
-                src_copy.data = uma_malloc(image_size(src_img), UMA_CACHE);
-                memcpy(src_copy.data, src_img->data, image_size(src_img));
                 draw_src = &src_copy;
             }
             // Resize the framebuffer to fit the scaled image.
-            for (size_t i = fb->buf_count; i > 0; i--) {
-                if (!framebuffer_resize(fb, i, size)) {
-                    break;
-                }
+            size_t buf_count = fb->buf_count;
+            int ret = -1;
+            for (size_t i = buf_count; i > 0 && ret != 0; i--) {
+                ret = framebuffer_resize(fb, i, size);
             }
-            buf_size = framebuffer_get_buffer_size(fb);
-            PY_ASSERT_TRUE_MSG((size <= buf_size), "The image doesn't fit in the frame buffer!");
+            if (ret != 0) {
+                // A failed resize has freed the frame buffer already. Reallocate it at its
+                // previous size, which fits in the memory it just gave back, and put the
+                // source back into it.
+                for (size_t i = buf_count; i > 0 && ret != 0; i--) {
+                    ret = framebuffer_resize(fb, i, buf_size);
+                }
+                vbuffer_t *buffer = (ret == 0) ? framebuffer_acquire(fb, FB_FLAG_FREE | FB_FLAG_PEEK) : NULL;
+                if (buffer) {
+                    memcpy(buffer->data, src_copy.data, src_size);
+                    src_img->data = buffer->data;
+                    framebuffer_from_image(fb, src_img);
+                    framebuffer_release(fb, FB_FLAG_FREE);
+                }
+                uma_free(src_copy.data);
+                PY_ASSERT_TRUE_MSG(buffer, "The frame buffer couldn't be restored!");
+                mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("The image doesn't fit in the frame buffer!"));
+            }
+            if (draw_src == src_img) {
+                // Compressed images are copied from the compressed data, not from the source.
+                uma_free(src_copy.data);
+            }
             vbuffer_t *buffer = framebuffer_acquire(fb, FB_FLAG_FREE | FB_FLAG_PEEK);
             PY_ASSERT_TRUE_MSG(buffer, "No free buffers!");
             dst_img.data = buffer->data;
