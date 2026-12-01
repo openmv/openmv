@@ -78,6 +78,7 @@
 #include "file_utils.h"
 #include "mp_utils.h"
 #include "omv_csi.h"
+#include "py_csi.h"
 #include "omv_gpu.h"
 #include "alif_hal.h"
 #include "alif_dma.h"
@@ -129,6 +130,9 @@ soft_reset:
     #if MICROPY_PY_PROTOCOL
     py_protocol_init0();
     #endif // MICROPY_PY_PROTOCOL
+    #if MICROPY_PY_CSI
+    py_csi_init0();
+    #endif // MICROPY_PY_CSI
     uma_init();
     readline_init0();
     framebuffer_init0();

@@ -90,6 +90,7 @@
 #include "board_config.h"
 #include "omv_i2c.h"
 #include "omv_csi.h"
+#include "py_csi.h"
 #include "mp_utils.h"
 
 extern uint32_t _heap_start;
@@ -148,6 +149,9 @@ soft_reset:
 
     machine_init();
     mp_init();
+    #if MICROPY_PY_CSI
+    py_csi_init0();
+    #endif // MICROPY_PY_CSI
     readline_init0();
     pin_init0();
     #if MICROPY_PY_MACHINE_SPI

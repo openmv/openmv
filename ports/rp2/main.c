@@ -63,6 +63,7 @@
 #include "framebuffer.h"
 #include "omv_i2c.h"
 #include "omv_csi.h"
+#include "py_csi.h"
 #include "usbdbg.h"
 #include "tinyusb_debug.h"
 #include "py_fir.h"
@@ -164,6 +165,9 @@ soft_reset:
     mp_obj_list_append(mp_sys_path, MP_OBJ_NEW_QSTR(MP_QSTR__slash_lib));
 
     // Initialise sub-systems.
+    #if MICROPY_PY_CSI
+    py_csi_init0();
+    #endif // MICROPY_PY_CSI
     readline_init0();
     machine_pin_init();
     rp2_pio_init();
