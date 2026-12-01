@@ -50,6 +50,7 @@ CMSIS_DSP_SRC_C = $(addprefix cmsis/src/dsp/Source/,\
 	BasicMathFunctions/arm_mult_f32.c \
 	BasicMathFunctions/arm_dot_prod_f32.c \
 	ComplexMathFunctions/arm_cmplx_mag_squared_f32.c \
+	ComplexMathFunctions/arm_cmplx_mag_f32.c \
 )
 CMSIS_SRC_C += $(CMSIS_DSP_SRC_C)
 

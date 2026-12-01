@@ -34,6 +34,7 @@
 #include "simd.h"
 
 #define ML_LOG_MEL_EPS          (1e-6f)
+#define ML_LOG_MEL_TF_FLOOR     (1e-12f)
 
 // Returns a dense array of a type, and its last 3 dimensions in h, w and c. Leading
 // dimensions must be 1 (e.g. a batch of 1). A 2D array has c = 1.
@@ -361,26 +362,35 @@ static float py_ml_mel_to_hz(float mel) {
 }
 
 // Log-mel feature extractor, as torchaudio's MelSpectrogram (HTK mel scale, no filter
-// normalization, power 2, center=False) followed by log(x + 1e-6). The window and the mel
-// filter weights are computed once, when the object is created.
+// normalization, power 2, center=False) followed by log(x + 1e-6). With tf=True, it matches
+// TensorFlow's mel features instead: the filters are triangles on the mel scale (not in Hz),
+// and the log is log(max(x, 1e-12)). The window and the mel filter weights are computed once,
+// when the object is created.
 typedef struct _py_ml_logmel_obj_t {
     mp_obj_base_t base;
     size_t n_fft;
     size_t n_bins;
     size_t n_mels;
     size_t hop;
+    size_t win_length;
+    bool magnitude;
+    bool tf;
     arm_rfft_fast_instance_f32 rfft;
-    float *window;      // Hann window, n_fft.
+    float *window;      // Hann window, win_length.
     float *input;       // FFT input, n_fft.
     float *spectrum;    // FFT output, n_fft.
-    float *power;       // Power spectrum, n_bins.
+    float *power;       // Power (or magnitude) spectrum, n_bins.
     uint16_t *ranges;   // First bin and number of bins of each filter, n_mels * 2.
     float *weights;     // Each filter's weights for its bins, in order.
 } py_ml_logmel_obj_t;
 
-// LogMel(n_mels=80, n_fft=512, hop=160, sample_rate=16000, f_min=0, f_max=sample_rate/2)
+// LogMel(n_mels=80, n_fft=512, hop=160, sample_rate=16000, f_min=0, f_max=sample_rate/2,
+//        win_length=n_fft, power=2, tf=False)
+//
+// A win_length shorter than n_fft windows the first win_length samples of each frame, and
+// zero-pads them to n_fft (as TensorFlow). power is 2 for the power spectrum, 1 for magnitude.
 static mp_obj_t py_ml_logmel_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw, const mp_obj_t *all_args) {
-    enum { ARG_n_mels, ARG_n_fft, ARG_hop, ARG_sample_rate, ARG_f_min, ARG_f_max };
+    enum { ARG_n_mels, ARG_n_fft, ARG_hop, ARG_sample_rate, ARG_f_min, ARG_f_max, ARG_win_length, ARG_power, ARG_tf };
     static const mp_arg_t allowed_args[] = {
         { MP_QSTR_n_mels, MP_ARG_INT, {.u_int = 80 } },
         { MP_QSTR_n_fft, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = 512 } },
@@ -388,6 +398,9 @@ static mp_obj_t py_ml_logmel_make_new(const mp_obj_type_t *type, size_t n_args, 
         { MP_QSTR_sample_rate, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = 16000 } },
         { MP_QSTR_f_min, MP_ARG_KW_ONLY | MP_ARG_OBJ, {.u_rom_obj = MP_ROM_NONE } },
         { MP_QSTR_f_max, MP_ARG_KW_ONLY | MP_ARG_OBJ, {.u_rom_obj = MP_ROM_NONE } },
+        { MP_QSTR_win_length, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = 0 } },
+        { MP_QSTR_power, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = 2 } },
+        { MP_QSTR_tf, MP_ARG_KW_ONLY | MP_ARG_BOOL, {.u_bool = false } },
     };
 
     mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
@@ -402,7 +415,11 @@ static mp_obj_t py_ml_logmel_make_new(const mp_obj_type_t *type, size_t n_args, 
     float f_max = (args[ARG_f_max].u_obj == mp_const_none) ? sample_rate / 2.0f :
                   mp_obj_get_float(args[ARG_f_max].u_obj);
 
-    if (n_mels <= 0 || hop <= 0 || f_min < 0.0f || f_max <= f_min || f_max > sample_rate / 2.0f) {
+    mp_int_t win_length = args[ARG_win_length].u_int ? args[ARG_win_length].u_int : n_fft;
+    mp_int_t power = args[ARG_power].u_int;
+
+    if (n_mels <= 0 || hop <= 0 || f_min < 0.0f || f_max <= f_min || f_max > sample_rate / 2.0f ||
+        win_length <= 0 || win_length > n_fft || (power != 1 && power != 2)) {
         mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("invalid arguments"));
     }
 
@@ -415,14 +432,17 @@ static mp_obj_t py_ml_logmel_make_new(const mp_obj_type_t *type, size_t n_args, 
     self->n_bins = n_fft / 2 + 1;
     self->n_mels = n_mels;
     self->hop = hop;
-    self->window = m_new(float, n_fft);
-    self->input = m_new(float, n_fft);
+    self->win_length = win_length;
+    self->magnitude = (power == 1);
+    self->tf = args[ARG_tf].u_bool;
+    self->window = m_new(float, win_length);
+    self->input = m_new0(float, n_fft);
     self->spectrum = m_new(float, n_fft);
     self->power = m_new(float, self->n_bins);
     self->ranges = m_new(uint16_t, n_mels * 2);
 
-    for (mp_int_t i = 0; i < n_fft; i++) {
-        self->window[i] = 0.5f - 0.5f * cosf(2.0f * PI * i / n_fft);
+    for (mp_int_t i = 0; i < win_length; i++) {
+        self->window[i] = 0.5f - 0.5f * cosf(2.0f * PI * i / win_length);
     }
 
     // Filter edges, evenly spaced on the mel scale. Filter m rises from edges[m] to edges[m + 1]
@@ -446,10 +466,14 @@ static mp_obj_t py_ml_logmel_make_new(const mp_obj_type_t *type, size_t n_args, 
 
     self->weights = m_new(float, MAX(n_weights, 1));
     for (size_t m = 0, w = 0; m < (size_t) n_mels; m++) {
+        // The triangles are linear in Hz, or on the mel scale for TensorFlow.
         float lo = edges[m], mid = edges[m + 1], hi = edges[m + 2];
+        if (self->tf) {
+            lo = py_ml_hz_to_mel(lo), mid = py_ml_hz_to_mel(mid), hi = py_ml_hz_to_mel(hi);
+        }
         for (size_t k = self->ranges[m * 2 + 0], i = 0; i < self->ranges[m * 2 + 1]; k++, i++) {
-            float hz = k * bin_hz;
-            self->weights[w++] = MAX((hz <= mid) ? (hz - lo) / (mid - lo) : (hi - hz) / (hi - mid), 0.0f);
+            float x = self->tf ? py_ml_hz_to_mel(k * bin_hz) : k * bin_hz;
+            self->weights[w++] = MAX((x <= mid) ? (x - lo) / (mid - lo) : (hi - x) / (hi - mid), 0.0f);
         }
     }
     m_del(float, edges, n_mels + 2);
@@ -459,7 +483,7 @@ static mp_obj_t py_ml_logmel_make_new(const mp_obj_type_t *type, size_t n_args, 
 // LogMel(pcm, out, row=0) -> frames
 //
 // Computes the log-mel features of float PCM samples in [-1, 1] (like torchaudio; int16-scale
-// samples offset every feature by a constant): for each frame of n_fft samples, every
+// samples offset every feature by a constant): for each frame of win_length samples, every
 // hop samples, the log of each mel band is written to out[row + i] (n_mels wide). Frames are
 // computed while samples remain and out has rows left. Returns the number of frames.
 static mp_obj_t py_ml_logmel_call(mp_obj_t self_in, size_t n_args, size_t n_kw, const mp_obj_t *all_args) {
@@ -487,20 +511,28 @@ static mp_obj_t py_ml_logmel_call(mp_obj_t self_in, size_t n_args, size_t n_kw, 
     }
 
     size_t frames = 0;
-    if (pcm->len >= self->n_fft) {
-        frames = MIN((pcm->len - self->n_fft) / self->hop + 1, out_rows - row);
+    if (pcm->len >= self->win_length) {
+        frames = MIN((pcm->len - self->win_length) / self->hop + 1, out_rows - row);
     }
 
     const float *samples = (const float *) pcm->array;
     float *features = (float *) out->array + row * self->n_mels;
 
     for (size_t f = 0; f < frames; f++, samples += self->hop, features += self->n_mels) {
-        arm_mult_f32(samples, self->window, self->input, self->n_fft);
+        arm_mult_f32(samples, self->window, self->input, self->win_length);
+        // The FFT uses its input as scratch space, so the zero padding is cleared every frame.
+        memset(self->input + self->win_length, 0, (self->n_fft - self->win_length) * sizeof(float));
         // Packed output: [DC, Nyquist], then the real and imaginary parts of bins 1..n_fft/2-1.
         arm_rfft_fast_f32(&self->rfft, self->input, self->spectrum, 0);
-        self->power[0] = self->spectrum[0] * self->spectrum[0];
-        self->power[self->n_bins - 1] = self->spectrum[1] * self->spectrum[1];
-        arm_cmplx_mag_squared_f32(self->spectrum + 2, self->power + 1, self->n_bins - 2);
+        if (self->magnitude) {
+            self->power[0] = fabsf(self->spectrum[0]);
+            self->power[self->n_bins - 1] = fabsf(self->spectrum[1]);
+            arm_cmplx_mag_f32(self->spectrum + 2, self->power + 1, self->n_bins - 2);
+        } else {
+            self->power[0] = self->spectrum[0] * self->spectrum[0];
+            self->power[self->n_bins - 1] = self->spectrum[1] * self->spectrum[1];
+            arm_cmplx_mag_squared_f32(self->spectrum + 2, self->power + 1, self->n_bins - 2);
+        }
 
         const float *w = self->weights;
         for (size_t m = 0; m < self->n_mels; m++) {
@@ -509,7 +541,7 @@ static mp_obj_t py_ml_logmel_call(mp_obj_t self_in, size_t n_args, size_t n_kw, 
                 arm_dot_prod_f32(self->power + self->ranges[m * 2 + 0], w, self->ranges[m * 2 + 1], &sum);
                 w += self->ranges[m * 2 + 1];
             }
-            features[m] = logf(sum + ML_LOG_MEL_EPS);
+            features[m] = self->tf ? logf(MAX(sum, ML_LOG_MEL_TF_FLOOR)) : logf(sum + ML_LOG_MEL_EPS);
         }
     }
     return mp_obj_new_int(frames);
