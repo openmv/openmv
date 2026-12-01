@@ -334,7 +334,9 @@ void uma_transient_acquire(void) {
         }
         #ifdef __DCACHE_PRESENT
         if (p->peak == 0) {
+            // Only the allocator metadata at the start and the sentinel at the end were written.
             SCB_InvalidateDCache_by_Addr((void *) p->base, tlsf_size() + tlsf_pool_overhead());
+            SCB_InvalidateDCache_by_Addr((void *) (p->end - tlsf_pool_overhead()), tlsf_pool_overhead());
         } else {
             SCB_InvalidateDCache_by_Addr((void *) p->base, p->end - p->base);
         }
