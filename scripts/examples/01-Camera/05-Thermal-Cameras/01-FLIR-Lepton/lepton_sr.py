@@ -41,16 +41,17 @@ canvas = image.Image(sr.out_w, sr.out_h, image.RGB565)
 while True:
     clock.tick()
 
-    # Reads the temperatures in Celsius and runs the model.
+    # Reads the temperatures in Celsius.
     temps = sr.read()
 
-    # Map the frame's range to 0-255 of the palette. The values are scaled before
+    # Map the frame's range to 0-255 of the palette. The values are mapped before
     # upsampling, as there are fewer.
     lo, hi = np.min(temps), np.max(temps)
-    scaled = (temps - lo) * (255 / max(hi - lo, 0.1))
+    mapped = (temps - lo) * (255 / max(hi - lo, 0.1))
 
-    # Each output pixel is a weighted average of the 3x3 neighboring pixels.
-    sr.upsample(scaled, out=out)
+    # Upsamples the mapped temperatures with the weights the model predicts from the
+    # temperatures: each output pixel is a weighted average of the 3x3 neighboring pixels.
+    sr.upsample(temps, mapped, out=out)
     canvas.draw_image(out, 0, 0, color_palette=image.PALETTE_IRONBOW)
 
     # Push the canvas to the jpeg buffer for the IDE to pull and display.

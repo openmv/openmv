@@ -41,16 +41,17 @@ canvas = image.Image(sr.out_w * 2, sr.out_h * 2, image.RGB565)
 while True:
     clock.tick()
 
-    # Reads the depth in mm and runs the model.
+    # Reads the depth in mm, 0 where there's no return.
     depth = sr.read()
 
     # Map the range to 1-255 of the palette, near is low, and zones without a return
-    # as far. The values are scaled before upsampling, as there are fewer.
-    depth = np.where(depth > 0, depth, MAX_MM)
-    scaled = np.clip((depth - MIN_MM) * (254 / (MAX_MM - MIN_MM)) + 1, 1, 255)
+    # as far. The values are mapped before upsampling, as there are fewer.
+    far = np.where(depth > 0, depth, MAX_MM)
+    mapped = np.clip((far - MIN_MM) * (254 / (MAX_MM - MIN_MM)) + 1, 1, 255)
 
-    # Each output pixel is a weighted average of the 3x3 neighboring zones.
-    sr.upsample(scaled, out=out)
+    # Upsamples the mapped depth with the weights the model predicts from the depth:
+    # each output pixel is a weighted average of the 3x3 neighboring zones.
+    sr.upsample(depth, mapped, out=out)
     canvas.draw_image(out, 0, 0, x_scale=2, y_scale=2,
                       color_palette=image.PALETTE_DEPTH, hint=image.BILINEAR | image.APPLY_COLOR_PALETTE_FIRST)
 
