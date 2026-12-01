@@ -126,7 +126,9 @@ uint16_t gain_to_u84(float gain_db) {
     // Convert gain from dB to linear scale: gain = 10^(gain_db / 20)
     float gain_linear = powf(10.0f, gain_db / 20.0f);
     // Multiply by 16 to convert to 8.4 format (shifting 4 bits to the left)
-    return (uint16_t) (gain_linear * 16.0f);
+    // The gain register is 12 bits wide: clamp to its maximum (~48 dB).
+    float gain_u84 = gain_linear * 16.0f;
+    return (gain_u84 > 4095.0f) ? 4095 : (uint16_t) gain_u84;
 }
 
 static inline int16_t *audio_get_buffer(size_t index) {
