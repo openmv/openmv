@@ -546,7 +546,10 @@ static inline v128_t vmov_u16_narrow_u8_hi(v128_t v0, v128_t v1) {
 }
 
 #if (__ARM_ARCH >= 8)
-#define vusat_s16_narrow_u8_lo(v0, v1, shift) ((v128_t) vqshrunbq_n_s16(v0.u8, v1.s16, shift))
+// The shifting instruction takes a shift of 1 to 8, a shift of 0 uses the plain saturating move.
+#define vusat_s16_narrow_u8_lo(v0, v1, shift)                               \
+    ((v128_t) __builtin_choose_expr((shift) == 0, vqmovunbq(v0.u8, v1.s16), \
+                                    vqshrunbq_n_s16(v0.u8, v1.s16, (shift) ? (shift) : 1)))
 #elif (__ARM_ARCH >= 7)
 #define vusat_s16_narrow_u8_lo(v0, v1, shift) ({                      \
         uint32_t _t0 = __USAT16((v1).u32[0], 8 + (shift)) >> (shift); \
@@ -561,7 +564,9 @@ static inline v128_t vmov_u16_narrow_u8_hi(v128_t v0, v128_t v1) {
 #endif
 
 #if (__ARM_ARCH >= 8)
-#define vusat_s16_narrow_u8_hi(v0, v1, shift) ((v128_t) vqshruntq_n_s16(v0.u8, v1.s16, shift))
+#define vusat_s16_narrow_u8_hi(v0, v1, shift)                               \
+    ((v128_t) __builtin_choose_expr((shift) == 0, vqmovuntq(v0.u8, v1.s16), \
+                                    vqshruntq_n_s16(v0.u8, v1.s16, (shift) ? (shift) : 1)))
 #elif (__ARM_ARCH >= 7)
 #define vusat_s16_narrow_u8_hi(v0, v1, shift) ({                            \
         uint32_t _t0 = __USAT16((v1).u32[0], 8 + (shift)) << (8 - (shift)); \
