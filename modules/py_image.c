@@ -1848,6 +1848,163 @@ static mp_obj_t py_image_draw_image(size_t n_args, const mp_obj_t *pos_args, mp_
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_draw_image_obj, 1, py_image_draw_image);
 
+#if (OMV_GPU_3D_ENABLE == 1)
+// Raises the error of a 3D drawing function (imlib_draw_surface, imlib_draw_voxels).
+static void py_image_check_3d(int ret) {
+    if (ret == -2) {
+        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("Out of memory"));
+    } else if (ret) {
+        mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("3D drawing isn't supported on this image"));
+    }
+}
+
+// Returns a dense float ndarray of shape (h, w, c), and its h and w.
+static float *py_image_get_grid(mp_obj_t arg, size_t c, size_t *h, size_t *w) {
+    if (!MP_OBJ_IS_TYPE(arg, &ulab_ndarray_type)) {
+        mp_raise_TypeError(MP_ERROR_TEXT("Expected a ndarray"));
+    }
+
+    #if (ULAB_MAX_DIMS >= 3)
+    ndarray_obj_t *array = MP_OBJ_TO_PTR(arg);
+
+    if ((array->dtype != NDARRAY_FLOAT) || !ndarray_is_dense(array) || (array->ndim != 3) ||
+        (array->shape[ULAB_MAX_DIMS - 1] != c)) {
+        mp_raise_msg_varg(&mp_type_ValueError,
+                          MP_ERROR_TEXT("Expected a dense float ndarray with shape (h, w, %d)"), c);
+    }
+
+    *h = array->shape[ULAB_MAX_DIMS - 3];
+    *w = array->shape[ULAB_MAX_DIMS - 2];
+    return (float *) array->array;
+    #else
+    // ulab is built without 3 dimensional arrays.
+    mp_raise_msg_varg(&mp_type_ValueError,
+                      MP_ERROR_TEXT("Expected a dense float ndarray with shape (h, w, %d)"), c);
+    #endif
+}
+
+static mp_obj_t py_image_draw_surface(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
+    enum { ARG_points, ARG_uv, ARG_texture, ARG_view, ARG_focal, ARG_invalid, ARG_max_jump, ARG_cull, ARG_clear };
+    static const mp_arg_t allowed_args[] = {
+        { MP_QSTR_points,   MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL} },
+        { MP_QSTR_uv,       MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL} },
+        { MP_QSTR_texture,  MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL} },
+        { MP_QSTR_view,     MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL} },
+        { MP_QSTR_focal,    MP_ARG_KW_ONLY | MP_ARG_OBJ,  {.u_rom_obj = MP_ROM_NONE} },
+        { MP_QSTR_invalid,  MP_ARG_KW_ONLY | MP_ARG_OBJ,  {.u_rom_obj = MP_ROM_NONE} },
+        { MP_QSTR_max_jump, MP_ARG_KW_ONLY | MP_ARG_OBJ,  {.u_rom_obj = MP_ROM_NONE} },
+        { MP_QSTR_cull,     MP_ARG_KW_ONLY | MP_ARG_BOOL, {.u_bool = false} },
+        { MP_QSTR_clear,    MP_ARG_KW_ONLY | MP_ARG_BOOL, {.u_bool = false} },
+    };
+
+    image_t *image = py_helper_arg_to_image(pos_args[0], ARG_IMAGE_MUTABLE);
+
+    mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
+    mp_arg_parse_all(n_args - 1, pos_args + 1, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
+
+    size_t h, w, uv_h, uv_w;
+    float *points = py_image_get_grid(args[ARG_points].u_obj, 3, &h, &w);
+    float *uv = py_image_get_grid(args[ARG_uv].u_obj, 2, &uv_h, &uv_w);
+
+    if ((uv_h != h) || (uv_w != w)) {
+        mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("Expected points and uv of the same size"));
+    }
+
+    image_t *texture = py_helper_arg_to_image(args[ARG_texture].u_obj, ARG_IMAGE_UNCOMPRESSED);
+
+    // The view is a 3x4 or 4x4 row-major matrix, only its first 3 rows are used.
+    if (!MP_OBJ_IS_TYPE(args[ARG_view].u_obj, &ulab_ndarray_type)) {
+        mp_raise_TypeError(MP_ERROR_TEXT("Expected a ndarray view"));
+    }
+
+    ndarray_obj_t *view = MP_OBJ_TO_PTR(args[ARG_view].u_obj);
+
+    if ((view->dtype != NDARRAY_FLOAT) || !ndarray_is_dense(view) || ((view->len != 12) && (view->len != 16))) {
+        mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("Expected a 3x4 or 4x4 float view"));
+    }
+
+    // A 60 degree horizontal field of view by default.
+    float focal = (args[ARG_focal].u_obj == mp_const_none) ?
+                  (image->w * 0.866f) : mp_obj_get_float(args[ARG_focal].u_obj);
+    float max_jump = (args[ARG_max_jump].u_obj == mp_const_none) ?
+                     0.0f : mp_obj_get_float(args[ARG_max_jump].u_obj);
+    float invalid = (args[ARG_invalid].u_obj == mp_const_none) ?
+                    0.0f : mp_obj_get_float(args[ARG_invalid].u_obj);
+
+    py_image_check_3d(imlib_draw_surface(image, texture, points, uv, w, h, (float *) view->array, focal,
+                                         (args[ARG_invalid].u_obj == mp_const_none) ? NULL : &invalid, max_jump,
+                                         args[ARG_cull].u_bool, args[ARG_clear].u_bool));
+
+    return pos_args[0];
+}
+static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_draw_surface_obj, 5, py_image_draw_surface);
+
+// Returns a dense float ndarray's data and its number of elements, checking its shape.
+static float *py_image_get_floats(mp_obj_t arg, size_t ndim, size_t last, size_t *n) {
+    if (!MP_OBJ_IS_TYPE(arg, &ulab_ndarray_type)) {
+        mp_raise_TypeError(MP_ERROR_TEXT("Expected a ndarray"));
+    }
+
+    ndarray_obj_t *array = MP_OBJ_TO_PTR(arg);
+
+    if ((array->dtype != NDARRAY_FLOAT) || !ndarray_is_dense(array) || (array->ndim != ndim) ||
+        ((ndim == 2) && (array->shape[ULAB_MAX_DIMS - 1] != last))) {
+        mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("Expected a dense float ndarray of another shape"));
+    }
+
+    *n = (ndim == 2) ? array->shape[ULAB_MAX_DIMS - 2] : array->len;
+    return (float *) array->array;
+}
+
+static mp_obj_t py_image_draw_voxels(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
+    enum { ARG_centers, ARG_size, ARG_view, ARG_focal, ARG_values, ARG_color_palette, ARG_clear };
+    static const mp_arg_t allowed_args[] = {
+        { MP_QSTR_centers,       MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL} },
+        { MP_QSTR_size,          MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL} },
+        { MP_QSTR_view,          MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL} },
+        { MP_QSTR_focal,         MP_ARG_KW_ONLY | MP_ARG_OBJ,  {.u_rom_obj = MP_ROM_NONE} },
+        { MP_QSTR_values,        MP_ARG_KW_ONLY | MP_ARG_OBJ,  {.u_rom_obj = MP_ROM_NONE} },
+        { MP_QSTR_color_palette, MP_ARG_KW_ONLY | MP_ARG_OBJ,  {.u_rom_obj = MP_ROM_NONE} },
+        { MP_QSTR_clear,         MP_ARG_KW_ONLY | MP_ARG_BOOL, {.u_bool = false} },
+    };
+
+    image_t *image = py_helper_arg_to_image(pos_args[0], ARG_IMAGE_MUTABLE);
+
+    mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
+    mp_arg_parse_all(n_args - 1, pos_args + 1, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
+
+    size_t n, nv, nview;
+    float *centers = py_image_get_floats(args[ARG_centers].u_obj, 2, 3, &n);
+    float *view = py_image_get_floats(args[ARG_view].u_obj, 2, 4, &nview);
+
+    if ((nview != 3) && (nview != 4)) {
+        mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("Expected a 3x4 or 4x4 float view"));
+    }
+
+    float *values = NULL;
+    if (args[ARG_values].u_obj != mp_const_none) {
+        values = py_image_get_floats(args[ARG_values].u_obj, 1, 0, &nv);
+        if (nv != n) {
+            mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("Expected a value per voxel"));
+        }
+    }
+
+    const uint16_t *palette = py_helper_arg_to_palette(args[ARG_color_palette].u_obj, PIXFORMAT_RGB565);
+    if (!palette) {
+        palette = rainbow_table;
+    }
+
+    float focal = (args[ARG_focal].u_obj == mp_const_none) ?
+                  (image->w * 0.866f) : mp_obj_get_float(args[ARG_focal].u_obj);
+
+    py_image_check_3d(imlib_draw_voxels(image, centers, n, mp_obj_get_float(args[ARG_size].u_obj), view, focal,
+                                        values, palette, args[ARG_clear].u_bool));
+
+    return pos_args[0];
+}
+static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_draw_voxels_obj, 4, py_image_draw_voxels);
+#endif // OMV_GPU_3D_ENABLE
+
 #ifdef IMLIB_ENABLE_ISP_OPS
 //////////////
 // ISP Methods
@@ -4319,6 +4476,13 @@ static const mp_rom_map_elem_t locals_dict_table[] = {
     {MP_ROM_QSTR(MP_QSTR_draw_event_histogram), MP_ROM_PTR(&py_image_draw_event_histogram_obj)},
     #endif // OMV_GENX320_ENABLE == 1
     {MP_ROM_QSTR(MP_QSTR_draw_image),          MP_ROM_PTR(&py_image_draw_image_obj)},
+    #if (OMV_GPU_3D_ENABLE == 1)
+    {MP_ROM_QSTR(MP_QSTR_draw_surface),        MP_ROM_PTR(&py_image_draw_surface_obj)},
+    {MP_ROM_QSTR(MP_QSTR_draw_voxels),         MP_ROM_PTR(&py_image_draw_voxels_obj)},
+    #else
+    {MP_ROM_QSTR(MP_QSTR_draw_surface),        MP_ROM_PTR(&py_func_unavailable_obj)},
+    {MP_ROM_QSTR(MP_QSTR_draw_voxels),         MP_ROM_PTR(&py_func_unavailable_obj)},
+    #endif
     #ifdef IMLIB_ENABLE_FLOOD_FILL
     {MP_ROM_QSTR(MP_QSTR_flood_fill),          MP_ROM_PTR(&py_image_flood_fill_obj)},
     #else

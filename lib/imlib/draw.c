@@ -5496,3 +5496,355 @@ void imlib_flood_fill(image_t *img, int x, int y,
     }
 }
 #endif // IMLIB_ENABLE_FLOOD_FILL
+
+// 3D drawing: surfaces and cubes, seen by a virtual camera. Their corners are projected and
+// sorted back to front here, in fast memory (UMA_FAST) if there's room, as it's read and
+// written a lot, and the triangles and quads are drawn by the GPU (omv_gpu.h), on boards whose
+// GPU can (OMV_GPU_3D_ENABLE).
+#if (OMV_GPU_3D_ENABLE == 1)
+// Shapes are drawn back to front, sorted into this many steps of their distance.
+#define IMLIB_DRAW_3D_DEPTH_BUCKETS   (1024)
+// Points closer than this to the virtual camera are not drawn, in mm.
+#define IMLIB_DRAW_3D_NEAR_MM         (10.0f)
+
+// Sorts n keys by their distance (depth), far first, with a counting sort. order and count
+// (IMLIB_DRAW_3D_DEPTH_BUCKETS) are scratch memory.
+static void imlib_draw_3d_sort(uint16_t *keys, const float *depth, int n, float z_min, float z_max,
+                               uint32_t *order, uint32_t *count) {
+    memset(count, 0, IMLIB_DRAW_3D_DEPTH_BUCKETS * sizeof(uint32_t));
+    float scale = (IMLIB_DRAW_3D_DEPTH_BUCKETS - 1) / fmaxf(z_max - z_min, 1.0f);
+
+    for (int i = 0; i < n; i++) {
+        int bucket = (IMLIB_DRAW_3D_DEPTH_BUCKETS - 1) - (int) ((depth[i] - z_min) * scale);
+        order[i] = (bucket << 16) | keys[i];
+        count[bucket]++;
+    }
+
+    for (int i = 0, sum = 0; i < IMLIB_DRAW_3D_DEPTH_BUCKETS; i++) {
+        int c = count[i];
+        count[i] = sum;
+        sum += c;
+    }
+
+    for (int i = 0; i < n; i++) {
+        keys[count[order[i] >> 16]++] = order[i] & 0xFFFF;
+    }
+}
+
+int imlib_draw_surface(image_t *dst_img, image_t *tex_img, const float *points, const float *uv,
+                       int w, int h, const float *view, float focal, const float *invalid, float max_jump,
+                       bool cull, bool clear) {
+    if ((w < 2) || (h < 2) || (((w - 1) * (h - 1)) > 0xFFFF)) {
+        return -1;
+    }
+
+    int n = w * h;
+    int cells = (w - 1) * (h - 1);
+
+    // The points in the virtual camera (x, y in pixels, z in mm, 0 if not drawn), the
+    // distance of each drawn cell, the order of the cells, the bucket counts, the cells.
+    size_t size = (n * 3 * sizeof(float)) + (cells * sizeof(float)) + (cells * sizeof(uint32_t)) +
+                  (IMLIB_DRAW_3D_DEPTH_BUCKETS * sizeof(uint32_t)) + (cells * sizeof(uint16_t));
+    uint8_t *buf = uma_malloc(size, UMA_FAST | UMA_MAYBE);
+    if (!buf) {
+        return -2;
+    }
+
+    float *proj = (float *) buf;
+    float *depth = proj + (n * 3);
+    uint32_t *order = (uint32_t *) (depth + cells);
+    uint32_t *count = order + cells;
+    uint16_t *keys = (uint16_t *) (count + IMLIB_DRAW_3D_DEPTH_BUCKETS);
+
+    // Transform and project the points.
+    bool check = (invalid != NULL);
+    float invalid_z = check ? *invalid : 0.0f;
+    float cx = dst_img->w / 2.0f;
+    float cy = dst_img->h / 2.0f;
+
+    for (int i = 0; i < n; i++) {
+        const float *p = points + (i * 3);
+        float *q = proj + (i * 3);
+        q[2] = 0.0f;
+
+        if (!check || (p[2] != invalid_z)) {
+            float z = (view[8] * p[0]) + (view[9] * p[1]) + (view[10] * p[2]) + view[11];
+            if (z > IMLIB_DRAW_3D_NEAR_MM) {
+                float x = (view[0] * p[0]) + (view[1] * p[1]) + (view[2] * p[2]) + view[3];
+                float y = (view[4] * p[0]) + (view[5] * p[1]) + (view[6] * p[2]) + view[7];
+                q[0] = cx + ((focal * x) / z);
+                q[1] = cy + ((focal * y) / z);
+                q[2] = z;
+            }
+        }
+    }
+
+    // Find the cells to draw and their distance to the virtual camera. With max_jump, a cell
+    // isn't drawn across a depth step (of the points' z, e.g. a depth sensor's), which would
+    // join the edge of an object to the background.
+    float z_min = FLT_MAX, z_max = 0.0f;
+    int drawn = 0;
+
+    for (int y = 0; y < (h - 1); y++) {
+        for (int x = 0; x < (w - 1); x++) {
+            int a = (y * w) + x, b = a + 1, c = a + w, d = c + 1;
+            float za = proj[(a * 3) + 2], zb = proj[(b * 3) + 2];
+            float zc = proj[(c * 3) + 2], zd = proj[(d * 3) + 2];
+
+            if ((za == 0.0f) || (zb == 0.0f) || (zc == 0.0f) || (zd == 0.0f)) {
+                continue;
+            }
+
+            if (max_jump > 0.0f) {
+                float sa = points[(a * 3) + 2], sb = points[(b * 3) + 2];
+                float sc = points[(c * 3) + 2], sd = points[(d * 3) + 2];
+                float s_min = fminf(fminf(sa, sb), fminf(sc, sd));
+                float s_max = fmaxf(fmaxf(sa, sb), fmaxf(sc, sd));
+                if ((s_max - s_min) > (max_jump * s_min)) {
+                    continue;
+                }
+            }
+
+            // With cull, a cell seen from behind (mirrored on the screen) isn't drawn.
+            if (cull) {
+                const float *pa = proj + (a * 3), *pb = proj + (b * 3), *pc = proj + (c * 3), *pd = proj + (d * 3);
+                if ((((pd[0] - pa[0]) * (pc[1] - pb[1])) - ((pd[1] - pa[1]) * (pc[0] - pb[0]))) <= 0.0f) {
+                    continue;
+                }
+            }
+
+            float z = (za + zb + zc + zd) * 0.25f;
+            z_min = fminf(z_min, z);
+            z_max = fmaxf(z_max, z);
+            depth[drawn] = z;
+            keys[drawn++] = (y * (w - 1)) + x;
+        }
+    }
+
+    imlib_draw_3d_sort(keys, depth, drawn, z_min, z_max, order, count);
+
+    if (omv_gpu_begin(dst_img, tex_img, clear)) {
+        uma_free(buf);
+        return -1;
+    }
+
+    // Each cell is two triangles: a, b, c and b, d, c.
+    for (int i = 0; i < drawn; i++) {
+        int cell = keys[i];
+        int y = cell / (w - 1), x = cell % (w - 1);
+        int a = (y * w) + x, b = a + 1, c = a + w, d = c + 1;
+        const float *pa = proj + (a * 3), *pb = proj + (b * 3);
+        const float *pc = proj + (c * 3), *pd = proj + (d * 3);
+        const float *ta = uv + (a * 2), *tb = uv + (b * 2);
+        const float *tc = uv + (c * 2), *td = uv + (d * 2);
+
+        float xyz0[9] = { pa[0], pa[1], pa[2], pb[0], pb[1], pb[2], pc[0], pc[1], pc[2] };
+        float uv0[6] = { ta[0], ta[1], tb[0], tb[1], tc[0], tc[1] };
+        omv_gpu_draw_triangle(xyz0, uv0);
+
+        float xyz1[9] = { pb[0], pb[1], pb[2], pd[0], pd[1], pd[2], pc[0], pc[1], pc[2] };
+        float uv1[6] = { tb[0], tb[1], td[0], td[1], tc[0], tc[1] };
+        omv_gpu_draw_triangle(xyz1, uv1);
+    }
+
+    int ret = omv_gpu_end();
+    uma_free(buf);
+    return ret ? -1 : 0;
+}
+
+// Cubes on a grid of their size are found by their grid position (x, y, z) in a hash table of
+// mask + 1 entries (cube index + 1, 0 if empty), and grid (their positions).
+static inline uint32_t imlib_draw_voxels_hash(int32_t x, int32_t y, int32_t z, uint32_t mask) {
+    return (((uint32_t) x * 73856093u) ^ ((uint32_t) y * 19349663u) ^ ((uint32_t) z * 83492791u)) & mask;
+}
+
+static bool imlib_draw_voxels_find(const int32_t *table, uint32_t mask, const int32_t *grid,
+                                   int32_t x, int32_t y, int32_t z) {
+    for (uint32_t h = imlib_draw_voxels_hash(x, y, z, mask); table[h]; h = (h + 1) & mask) {
+        const int32_t *g = grid + ((table[h] - 1) * 3);
+        if ((g[0] == x) && (g[1] == y) && (g[2] == z)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int imlib_draw_voxels(image_t *dst_img, const float *centers, int n, float size, const float *view,
+                      float focal, const float *values, const uint16_t *palette, bool clear) {
+    if (n > 0xFFFF) {
+        return -1;
+    }
+
+    // The distance of each drawn cube to the virtual camera, the order of the cubes, the
+    // bucket counts, the cubes.
+    size_t bytes = (n * sizeof(float)) + (n * sizeof(uint32_t)) + (IMLIB_DRAW_3D_DEPTH_BUCKETS * sizeof(uint32_t)) +
+                   (n * sizeof(uint16_t));
+    uint8_t *buf = uma_malloc(bytes, UMA_FAST | UMA_MAYBE);
+    if (!buf) {
+        return -2;
+    }
+
+    float *depth = (float *) buf;
+    uint32_t *order = (uint32_t *) (depth + n);
+    uint32_t *count = order + n;
+    uint16_t *keys = (uint16_t *) (count + IMLIB_DRAW_3D_DEPTH_BUCKETS);
+
+    // The cube's half edges on the virtual camera's axes (the view's columns), and the
+    // virtual camera's position on the cubes' axes: -R^T t.
+    float half = size * 0.5f;
+    float axis[3][3];
+    float eye[3];
+    for (int k = 0; k < 3; k++) {
+        axis[k][0] = view[k] * half;
+        axis[k][1] = view[4 + k] * half;
+        axis[k][2] = view[8 + k] * half;
+        eye[k] = -((view[k] * view[3]) + (view[4 + k] * view[7]) + (view[8 + k] * view[11]));
+    }
+
+    float z_min = FLT_MAX, z_max = 0.0f;
+    int drawn = 0;
+    for (int i = 0; i < n; i++) {
+        const float *p = centers + (i * 3);
+        float z = (view[8] * p[0]) + (view[9] * p[1]) + (view[10] * p[2]) + view[11];
+        if (z > (IMLIB_DRAW_3D_NEAR_MM + size)) {
+            z_min = fminf(z_min, z);
+            z_max = fmaxf(z_max, z);
+            depth[drawn] = z;
+            keys[drawn++] = i;
+        }
+    }
+
+    imlib_draw_3d_sort(keys, depth, drawn, z_min, z_max, order, count);
+
+    // Cubes drawn on a grid of their size (from the first one) don't draw the faces between
+    // them. Their grid positions (INT32_MIN if off the grid) are found through a hash table,
+    // which isn't built if most cubes are off the grid, or without the memory for it.
+    int32_t *grid = NULL, *table = NULL;
+    uint32_t mask = 15;
+    if (drawn > 1) {
+        while (mask < (2u * drawn)) {
+            mask = (mask << 1) | 1;
+        }
+        grid = uma_malloc(((n * 3) + (mask + 1)) * sizeof(int32_t), UMA_FAST | UMA_MAYBE);
+    }
+
+    if (grid) {
+        table = grid + (n * 3);
+        memset(table, 0, (mask + 1) * sizeof(int32_t));
+        const float *origin = centers + (keys[0] * 3);
+        float inv_size = 1.0f / size;
+
+        for (int i = 0, off = 0; i < drawn; i++) {
+            int v = keys[i];
+            int32_t *g = grid + (v * 3);
+            float q[3];
+            bool on = true;
+            g[0] = INT32_MIN;
+
+            for (int k = 0; k < 3; k++) {
+                float f = (centers[(v * 3) + k] - origin[k]) * inv_size;
+                q[k] = roundf(f);
+                on = on && (fabsf(f - q[k]) < 0.01f) && (fabsf(q[k]) < 1e6f);
+            }
+
+            if (!on) {
+                if ((++off > 32) && ((off * 2) > (i + 1))) {
+                    uma_free(grid);
+                    grid = NULL;
+                    break;
+                }
+            } else if (!imlib_draw_voxels_find(table, mask, grid, (int32_t) q[0], (int32_t) q[1], (int32_t) q[2])) {
+                g[0] = (int32_t) q[0];
+                g[1] = (int32_t) q[1];
+                g[2] = (int32_t) q[2];
+                uint32_t h = imlib_draw_voxels_hash(g[0], g[1], g[2], mask);
+                while (table[h]) {
+                    h = (h + 1) & mask;
+                }
+                table[h] = v + 1;
+            }
+        }
+    }
+
+    if (omv_gpu_begin(dst_img, NULL, clear)) {
+        if (grid) {
+            uma_free(grid);
+        }
+        uma_free(buf);
+        return -1;
+    }
+
+    // The brightness of each side (x, y, z axis) by how much it faces the virtual camera.
+    float light[3];
+    for (int k = 0; k < 3; k++) {
+        light[k] = 0.35f + (0.65f * fabsf(view[8 + k]));
+    }
+
+    // The corners of a face on axis k: (sign of a, sign of b) around the face, for the other
+    // two axes a and b.
+    static const int8_t loop[4][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, 1 } };
+    float cx = dst_img->w / 2.0f;
+    float cy = dst_img->h / 2.0f;
+
+    for (int i = 0; i < drawn; i++) {
+        int v = keys[i];
+        const float *p = centers + (v * 3);
+        float c[3] = {
+            (view[0] * p[0]) + (view[1] * p[1]) + (view[2] * p[2]) + view[3],
+            (view[4] * p[0]) + (view[5] * p[1]) + (view[6] * p[2]) + view[7],
+            (view[8] * p[0]) + (view[9] * p[1]) + (view[10] * p[2]) + view[11],
+        };
+
+        int r = 200, g = 200, b = 200;
+        if (values) {
+            int index = (int) (fminf(fmaxf(values[v], 0.0f), 1.0f) * 255.0f);
+            uint16_t pixel = palette[index];
+            r = COLOR_RGB565_TO_R8(pixel);
+            g = COLOR_RGB565_TO_G8(pixel);
+            b = COLOR_RGB565_TO_B8(pixel);
+        }
+
+        // The faces that face the virtual camera: at most one per axis, unless another cube is
+        // against it.
+        const int32_t *pos = grid ? (grid + (v * 3)) : NULL;
+        bool on = pos && (pos[0] != INT32_MIN);
+
+        for (int k = 0; k < 3; k++) {
+            float s;
+            if (eye[k] > (p[k] + half)) {
+                s = 1.0f;
+            } else if (eye[k] < (p[k] - half)) {
+                s = -1.0f;
+            } else {
+                continue;
+            }
+            if (on) {
+                int32_t next[3] = { pos[0], pos[1], pos[2] };
+                next[k] += (s > 0.0f) ? 1 : -1;
+                if (imlib_draw_voxels_find(table, mask, grid, next[0], next[1], next[2])) {
+                    continue;
+                }
+            }
+            int a = (k + 1) % 3, bb = (k + 2) % 3;
+            float q[8];
+            for (int j = 0; j < 4; j++) {
+                float x = c[0] + (s * axis[k][0]) + (loop[j][0] * axis[a][0]) + (loop[j][1] * axis[bb][0]);
+                float y = c[1] + (s * axis[k][1]) + (loop[j][0] * axis[a][1]) + (loop[j][1] * axis[bb][1]);
+                float z = c[2] + (s * axis[k][2]) + (loop[j][0] * axis[a][2]) + (loop[j][1] * axis[bb][2]);
+                z = fmaxf(z, IMLIB_DRAW_3D_NEAR_MM);
+                q[j * 2] = cx + ((focal * x) / z);
+                q[(j * 2) + 1] = cy + ((focal * y) / z);
+            }
+            float l = light[k];
+            omv_gpu_fill_quad(q, ((int) (r * l) << 16) | ((int) (g * l) << 8) | (int) (b * l));
+        }
+    }
+
+    int ret = omv_gpu_end();
+    if (grid) {
+        uma_free(grid);
+    }
+    uma_free(buf);
+    return ret ? -1 : 0;
+}
+#endif // OMV_GPU_3D_ENABLE
