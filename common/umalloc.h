@@ -66,6 +66,7 @@ typedef struct {
     uintptr_t base;
     uintptr_t end;
     uint32_t flags;
+    bool acquired;  // Transient pool lent out by uma_transient_acquire().
 } uma_pool_t;
 
 typedef struct {

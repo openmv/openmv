@@ -720,6 +720,36 @@ static mp_obj_t test_uma_persist_not_transient(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(test_uma_persist_not_transient_obj, test_uma_persist_not_transient);
 
+// Test that an acquired transient pool is not allocated from or collected, even after its owner
+// overwrote the allocator metadata, and that it can be allocated from again after release.
+static mp_obj_t test_uma_transient_acquired(void) {
+    uma_pool_t *transient = find_transient_pool();
+    if (!transient || transient->free != transient->size) {
+        return mp_const_true;
+    }
+
+    // UMA_STRICT so that the transient pool is the only pool that can match.
+    uint32_t flags = (transient->flags & UMA_MEM_ATTR_MASK) | UMA_STRICT | UMA_MAYBE;
+    bool pass = true;
+
+    uma_transient_acquire();
+    memset((void *) transient->base, 0xA5, transient->end - transient->base);
+    pass &= (uma_malloc(256, flags) == NULL);
+    uma_collect();
+    // Acquiring it again, e.g. after an exception skipped the release, is fine.
+    uma_transient_acquire();
+    uma_transient_release();
+
+    void *ptr = uma_malloc(256, flags);
+    pass &= (ptr != NULL && uma_pool_find(ptr, 0, 0) == transient);
+    // Releasing a pool that isn't acquired must not re-create it under a live block.
+    uma_transient_release();
+    pass &= (transient->free != transient->size);
+    uma_free(ptr);
+    return pass ? mp_const_true : mp_const_false;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(test_uma_transient_acquired_obj, test_uma_transient_acquired);
+
 // Test that a request for external memory is placed in an external pool.
 // UMA_STRICT disables partial matching and the fallback, so the pool has to
 // be matched on its attributes rather than picked up by the default pool.
@@ -790,6 +820,7 @@ static const mp_rom_map_elem_t unittest_umalloc_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_test_uma_pool_dtcm_strict_fail), MP_ROM_PTR(&test_uma_pool_dtcm_strict_fail_obj) },
     { MP_ROM_QSTR(MP_QSTR_test_uma_realloc_aligned), MP_ROM_PTR(&test_uma_realloc_aligned_obj) },
     { MP_ROM_QSTR(MP_QSTR_test_uma_persist_not_transient), MP_ROM_PTR(&test_uma_persist_not_transient_obj) },
+    { MP_ROM_QSTR(MP_QSTR_test_uma_transient_acquired), MP_ROM_PTR(&test_uma_transient_acquired_obj) },
     { MP_ROM_QSTR(MP_QSTR_test_uma_malign_rounds_size), MP_ROM_PTR(&test_uma_malign_rounds_size_obj) },
     { MP_ROM_QSTR(MP_QSTR_test_uma_external_pool), MP_ROM_PTR(&test_uma_external_pool_obj) },
 };

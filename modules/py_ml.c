@@ -333,6 +333,9 @@ static mp_obj_t py_ml_model_predict(size_t n_args, const mp_obj_t *pos_args, mp_
     bool callback = args[ARG_callback].u_obj != mp_const_none;
     bool postprocess = model->postprocess != mp_const_none || callback;
 
+    // Hold the transient pool, if any, from writing the inputs until the outputs have been used,
+    // as it can be the NPU's RAM. If an exception skips the release, the next acquire re-uses it.
+    uma_transient_acquire();
     py_ml_process_input(model, pos_args[1]);
     model->backend->run_inference(model);
 
@@ -344,6 +347,7 @@ static mp_obj_t py_ml_model_predict(size_t n_args, const mp_obj_t *pos_args, mp_
         output = mp_call_function_n_kw(callback ? args[ARG_callback].u_obj : model->postprocess, 3, 0, fargs);
     }
 
+    uma_transient_release();
     return output;
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_ml_model_predict_obj, 2, py_ml_model_predict);
