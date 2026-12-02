@@ -72,8 +72,11 @@
 #define VL53L9CX_CMD_DSS_UNMAP          (0x0B)
 #define VL53L9CX_CMD_TIMEOUT_MS         (30)
 
-// Bit 15 of each depth sample is a flag, not part of the distance.
+// Bit 15 of each depth sample is set when the zone has a valid return, not part of the
+// distance. Zones without one (no target in range, or the sensor's own short false
+// returns of a few cm) have it clear.
 #define VL53L9CX_DEPTH_MASK             (0x7FFF)
+#define VL53L9CX_DEPTH_VALID            (0x8000)
 
 // Calibration data returned by vl53l9_get_calib_data(). The distance
 // offsets of the 54x42 zones are 6-bit signed values in mm, stored column
@@ -494,6 +497,11 @@ static void update_offsets(omv_csi_t *csi) {
     }
 }
 
+// The distance of a depth sample in mm, 0 if the zone has no valid return.
+static inline int32_t depth_mm(uint16_t sample) {
+    return (sample & VL53L9CX_DEPTH_VALID) ? (sample & VL53L9CX_DEPTH_MASK) : 0;
+}
+
 // Applies the calibration offsets to the depth of the frame.
 static void correct_frame(omv_csi_t *csi) {
     vl53l9cx_state_t *state = csi->priv;
@@ -501,7 +509,7 @@ static void correct_frame(omv_csi_t *csi) {
     uint16_t *depth = (uint16_t *) state->frame->data;
 
     for (size_t i = 0; i < plane_size(csi); i++) {
-        int32_t mm = depth[i] & VL53L9CX_DEPTH_MASK;
+        int32_t mm = depth_mm(depth[i]);
         if (mm) {
             mm = IM_CLAMP(mm + calib->offsets[i] + calib->global, 0, VL53L9CX_DEPTH_MASK);
             depth[i] = (depth[i] & ~VL53L9CX_DEPTH_MASK) | mm;
@@ -892,7 +900,7 @@ static void read_planes(omv_csi_t *csi, float *data) {
                 float value;
 
                 if (id == OMV_CSI_TOF_PLANE_DEPTH) {
-                    value = src[j] & VL53L9CX_DEPTH_MASK;
+                    value = depth_mm(src[j]);
                 } else {
                     uint32_t spads = state->dss_spads[dss_index(csi, j)] * zones;
 
@@ -1117,7 +1125,7 @@ static void fill_image(omv_csi_t *csi, image_t *image) {
     for (int32_t y = 0; y < view.h; y++) {
         for (int32_t x = 0; x < view.w; x++) {
             size_t j = view.origin + x * view.x_stride + y * view.y_stride;
-            int32_t mm = depth[j] & VL53L9CX_DEPTH_MASK;
+            int32_t mm = depth_mm(depth[j]);
             uint8_t value = 0;
 
             if (mm && (!signal || signal[j])) {
