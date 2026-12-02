@@ -31,6 +31,7 @@
 #include "py/runtime.h"
 
 #include "imlib.h"
+#include "omv_gpu.h"
 #include "omv_memory.h"
 
 #if OMV_GPU_NEMA
@@ -195,6 +196,85 @@ int omv_gpu_draw_image(image_t *src_img,
     HAL_ICACHE_Invalidate_IT();
 
     SCB_InvalidateDCache_by_Addr(dst_img->data, image_size(dst_img));
+    return ret;
+}
+
+// The command list of the triangles or quads being drawn (omv_gpu_begin to omv_gpu_end).
+static nema_cmdlist_t gpu_cl;
+static image_t *gpu_dst_img;
+
+int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear) {
+    if (((dst_img->pixfmt != PIXFORMAT_RGB565) && (dst_img->pixfmt != PIXFORMAT_GRAYSCALE)) ||
+        (tex_img && (tex_img->pixfmt != PIXFORMAT_RGB565) && (tex_img->pixfmt != PIXFORMAT_GRAYSCALE))) {
+        return -1;
+    }
+
+    // The command list is circular: when it's full, it's submitted while it's being written,
+    // so the caches are cleaned before anything is drawn.
+    SCB_CleanInvalidateDCache_by_Addr(dst_img->data, image_size(dst_img));
+    if (tex_img) {
+        SCB_CleanDCache_by_Addr(tex_img->data, image_size(tex_img));
+    }
+
+    // Ensure the GPU cache is clean before starting the GPU operation.
+    HAL_ICACHE_WaitForInvalidateComplete();
+
+    #if OMV_GPU_NEMA_MM_STATIC
+    nema_buffer_t bo = {
+        .size = sizeof(NEMA_BUFFER),
+        .base_virt = NEMA_BUFFER,
+        .base_phys = (uint32_t) NEMA_BUFFER,
+    };
+    gpu_cl = nema_cl_create_prealloc(&bo);
+    #else
+    gpu_cl = nema_cl_create_sized(OMV_GPU_NEMA_BUFFER_SIZE);
+    #endif
+
+    nema_cl_bind_circular(&gpu_cl);
+    nema_bind_dst_tex((uintptr_t) dst_img->data, dst_img->w, dst_img->h, omv_gpu_pixfmt(dst_img->pixfmt), -1);
+    nema_set_clip(0, 0, dst_img->w, dst_img->h);
+
+    if (clear) {
+        nema_clear(nema_rgba(0, 0, 0, 255));
+    }
+
+    if (tex_img) {
+        nema_bind_src_tex((uintptr_t) tex_img->data, tex_img->w, tex_img->h,
+                          omv_gpu_pixfmt(tex_img->pixfmt), -1, NEMA_FILTER_BL);
+        nema_set_blend_blit(NEMA_BL_SRC);
+    } else {
+        nema_set_blend_fill(NEMA_BL_SRC);
+    }
+
+    nema_enable_aa(false, false, false, false);
+    nema_tri_cull(NEMA_CULL_NONE);
+    gpu_dst_img = dst_img;
+    return 0;
+}
+
+void omv_gpu_draw_triangle(const float *xyz, const float *uv) {
+    nema_blit_tri_uv(xyz[0], xyz[1], xyz[2], xyz[3], xyz[4], xyz[5], xyz[6], xyz[7], xyz[8],
+                     uv[0], uv[1], uv[2], uv[3], uv[4], uv[5]);
+}
+
+void omv_gpu_fill_quad(const float *xy, uint32_t color) {
+    nema_fill_quad_f(xy[0], xy[1], xy[2], xy[3], xy[4], xy[5], xy[6], xy[7],
+                     nema_rgba((color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF, 255));
+}
+
+int omv_gpu_end(void) {
+    nema_cl_submit(&gpu_cl);
+    int ret = nema_cl_wait(&gpu_cl);
+
+    #if !OMV_GPU_NEMA_MM_STATIC
+    nema_cl_destroy(&gpu_cl);
+    #endif
+
+    // Start invalidation of the GPU cache for the next operation.
+    HAL_ICACHE_Invalidate_IT();
+
+    SCB_InvalidateDCache_by_Addr(gpu_dst_img->data, image_size(gpu_dst_img));
+    gpu_dst_img = NULL;
     return ret;
 }
 #else
@@ -399,5 +479,6 @@ int omv_gpu_draw_image(image_t *src_img,
     HAL_DMA2D_DeInit(&dma2d);
     return 0;
 }
+
 #endif // OMV_GPU_NEMA
 #endif // OMV_GPU_ENABLE

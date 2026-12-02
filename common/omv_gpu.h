@@ -52,4 +52,25 @@ int omv_gpu_draw_image(image_t *src_img,
                        const uint8_t *alpha_palette,
                        image_hint_t hint,
                        float *transform);
+
+// Draws triangles or quads into dst_img, in the order they're given, replacing its pixels
+// (no blending or anti-aliasing, which would show the edges between them). This is how
+// imlib draws 3D (e.g. imlib_draw_surface), from back to front, on boards that set
+// OMV_GPU_3D_ENABLE (their GPU implements these).
+//
+// omv_gpu_begin() starts drawing into dst_img, clearing it to black first if clear is true.
+// With tex_img, only textured triangles can be drawn (omv_gpu_draw_triangle), without it,
+// only filled quads (omv_gpu_fill_quad). It returns 0, or -1 if the GPU can't draw into
+// dst_img or from tex_img (then nothing else is called). omv_gpu_end() finishes drawing
+// and returns 0 on success.
+int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear);
+int omv_gpu_end(void);
+
+// A triangle: xyz are x, y (in pixels of dst_img) and z (its distance, for perspective
+// correct texturing) of each corner, and uv its texture coordinates in pixels of tex_img.
+void omv_gpu_draw_triangle(const float *xyz, const float *uv);
+
+// A convex quad: xy are x, y (in pixels of dst_img) of its 4 corners, around it, filled
+// with color (0xRRGGBB).
+void omv_gpu_fill_quad(const float *xy, uint32_t color);
 #endif // __OMV_GPU_H__
