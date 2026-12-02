@@ -119,8 +119,9 @@
 #define OMV_RCC_IC14_SOURCE                 (RCC_ICCLKSOURCE_PLL1)
 #define OMV_RCC_IC14_CLKDIV                 (8)
 
+// 160MHz for I3C2: the 8MHz push-pull clock is a whole number of cycles (20).
 #define OMV_RCC_IC15_SOURCE                 (RCC_ICCLKSOURCE_PLL1)
-#define OMV_RCC_IC15_CLKDIV                 (16)
+#define OMV_RCC_IC15_CLKDIV                 (5)
 
 #define OMV_RCC_IC17_SOURCE                 (RCC_ICCLKSOURCE_PLL3)
 #define OMV_RCC_IC17_CLKDIV                 (4)
@@ -129,7 +130,7 @@
 #define OMV_RCC_IC18_CLKDIV                 (60)
 
 #define OMV_OSC_I2C3_SOURCE                 (RCC_I2C3CLKSOURCE_IC10)
-#define OMV_OSC_I3C2_SOURCE                 (RCC_I3C2CLKSOURCE_IC10)
+#define OMV_OSC_I3C2_SOURCE                 (RCC_I3C2CLKSOURCE_IC15)
 #define OMV_OSC_SPI5_SOURCE                 (RCC_SPI5CLKSOURCE_IC14)
 #define OMV_OSC_USART2_SOURCE               (RCC_USART2CLKSOURCE_IC14)
 
