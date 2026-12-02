@@ -110,12 +110,26 @@
 #define VL53L9CX_MAX_MM_DEFAULT         (4000)
 #define VL53L9CX_EXPOSURE_MS_MIN        (1)
 #define VL53L9CX_EXPOSURE_MS_MAX        (30)
-#define VL53L9CX_FPS_DEFAULT            (30)
 #define VL53L9CX_FPS_MAX                (100)
+// The sensor's shortest frame period (UM3683).
+#define VL53L9CX_PERIOD_US_MIN          (10000)
+// A frame is the sensor's own work, then held until it's read over I3C and acknowledged: at
+// least 1.15 us per us of exposure plus 4.6 ms (measured, 5 to 30 ms exposures), and 9 bits
+// per byte read at the push-pull clock, with this margin (percent) on the total.
+#define VL53L9CX_FRAME_US_PER_MS        (1150)
+#define VL53L9CX_FRAME_US_EXPOSURE      (4600)
+#define VL53L9CX_DSS_US                 (120)
+#define VL53L9CX_PERIOD_MARGIN          (5)
+#ifndef OMV_I3C_PP_FREQUENCY
+#define OMV_I3C_PP_FREQUENCY            (12500000)
+#endif
 
 // Readout size and the crop of it that frames show, for each binning, with
 // the default exposure of each context. Larger zones collect more light and
 // saturate at shorter exposures, reading surfaces at ~670 mm as far as 2.4 m.
+// frame_us is the sensor's own work for a frame (mostly the DSS computation),
+// measured in precision mode with the default exposure (0 if under the
+// sensor's shortest period).
 typedef struct vl53l9cx_binning {
     uint8_t binning;
     uint8_t w;
@@ -125,15 +139,16 @@ typedef struct vl53l9cx_binning {
     uint8_t crop_w;
     uint8_t crop_h;
     uint8_t exposure_ms[2];
+    uint16_t frame_us;
 } vl53l9cx_binning_t;
 
 static const vl53l9cx_binning_t vl53l9cx_binnings[] = {
-    { 2,  54, 42, 0, 0, 54, 42, { 10, 10 } },
-    { 4,  24, 24, 0, 2, 24, 20, { 10, 10 } },
-    { 6,  18, 14, 0, 0, 18, 14, { 10, 10 } },
-    { 8,  12, 10, 0, 0, 12, 10, { 7,  5  } },
-    { 12, 8,  8,  0, 1, 8,  6,  { 3,  2  } },
-    { 24, 4,  4,  0, 0, 4,  4,  { 1,  1  } },
+    { 2,  54, 42, 0, 0, 54, 42, { 10, 10 }, 15400 },
+    { 4,  24, 24, 0, 2, 24, 20, { 10, 10 }, 15300 },
+    { 6,  18, 14, 0, 0, 18, 14, { 10, 10 }, 15000 },
+    { 8,  12, 10, 0, 0, 12, 10, { 7,  5  }, 11600 },
+    { 12, 8,  8,  0, 1, 8,  6,  { 3,  2  }, 0     },
+    { 24, 4,  4,  0, 0, 4,  4,  { 1,  1  }, 0     },
 };
 
 static const uint16_t vl53l9cx_calib_blocks[][2] = {
@@ -328,6 +343,23 @@ static size_t plane_count(omv_csi_t *csi) {
 static size_t dss_size(omv_csi_t *csi) {
     vl53l9cx_state_t *state = csi->priv;
     return (state->planes & VL53L9CX_PLANES_DSS) ? plane_size(csi) / 2 : 0;
+}
+
+// The shortest frame period for the binning, planes and exposure: the sensor
+// skips every other frame when the period is any shorter.
+static uint32_t frame_period_min_us(omv_csi_t *csi) {
+    vl53l9cx_state_t *state = csi->priv;
+    uint32_t frame_us = IM_MAX((uint32_t) state->binning->frame_us,
+                               (uint32_t) (exposure_ms(csi) * VL53L9CX_FRAME_US_PER_MS + VL53L9CX_FRAME_US_EXPOSURE));
+    uint32_t bytes = (plane_size(csi) * plane_count(csi) * sizeof(uint16_t)) + dss_size(csi);
+    uint32_t read_us = (uint32_t) ((bytes * 9ULL * 1000000ULL) / OMV_I3C_PP_FREQUENCY);
+
+    if (dss_size(csi)) {
+        read_us += VL53L9CX_DSS_US;
+    }
+
+    uint32_t period_us = ((frame_us + read_us) * (100 + VL53L9CX_PERIOD_MARGIN)) / 100;
+    return IM_MAX(period_us, (uint32_t) VL53L9CX_PERIOD_US_MIN);
 }
 
 // Frames hold the planes, then the DSS indexes, and are captured into the
@@ -652,8 +684,13 @@ static int vl53l9cx_config(omv_csi_t *csi) {
         state->dss_spads[i] = buf[i * 2] | (buf[i * 2 + 1] << 8);
     }
 
-    // The frame period only applies when free running.
-    if (state->trigger_mode == OMV_CSI_TRIGGER_OFF && vl53l9_set_frame_period(csi, 1000000 / state->framerate) != 0) {
+    // The frame period only applies when free running: as fast as the planes read allow,
+    // unless a lower frame rate is set.
+    uint32_t period_us = frame_period_min_us(csi);
+    if (state->framerate) {
+        period_us = IM_MAX(period_us, 1000000 / state->framerate);
+    }
+    if (state->trigger_mode == OMV_CSI_TRIGGER_OFF && vl53l9_set_frame_period(csi, period_us) != 0) {
         return -1;
     }
 
@@ -835,7 +872,8 @@ static int set_framerate(omv_csi_t *csi, int framerate) {
         return -1;
     }
 
-    state->framerate = framerate ? framerate : VL53L9CX_FPS_DEFAULT;
+    // 0 is as fast as possible, higher frame rates are limited to it.
+    state->framerate = framerate;
     return reconfigure(csi);
 }
 
@@ -1059,7 +1097,7 @@ static int reset(omv_csi_t *csi) {
 
     state->binning = &vl53l9cx_binnings[0];
     state->context = VL53L9_CONTEXT_SHORT;
-    state->framerate = VL53L9CX_FPS_DEFAULT;
+    state->framerate = 0;
     state->planes = VL53L9CX_PLANES_ALL;
     state->min_mm = VL53L9CX_MIN_MM_DEFAULT;
     state->max_mm = VL53L9CX_MAX_MM_DEFAULT;
