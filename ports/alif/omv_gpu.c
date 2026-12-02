@@ -52,6 +52,10 @@ extern char _gpu_memory_end;
     omv_gpu_check_error(err, __LINE__)
 static void omv_gpu_check_error(uint32_t error, uint32_t line);
 
+// The display lists' block size in entries (4 registers, 20 bytes each): a batch of
+// GPU_BATCH_SIZE triangles or quads takes about 5 entries each (about 21 registers).
+#define GPU_DLIST_BLOCK_SIZE    (2048)
+
 #define D2_WIDTH(x) (((uint16_t) (x) << 4) & 0x3FF0) // 10:4 fixed-point number (4 bits fraction)
 #define D2_POINT(x) (((uint16_t) (x) << 4) & 0x7FF0) // 1:11:4 FP (1 bit sign, 11 bits integer, 4 bits fraction)
 #define D2_BLITP(x) (((uint16_t) (x) << 0) & 0x03FF) // unsigned short. The allowed range is 0 to 1023.
@@ -82,9 +86,19 @@ int omv_gpu_init() {
     #error "GPU heap manager is not defined"
     #endif
 
-    dev = d2_opendevice(d2_df_no_irq);
+    // Without register caching: each register written is copied into the display list, instead
+    // of being compared with its last value first, which was faster for triangles and quads,
+    // whose registers mostly change from one to the next.
+    dev = d2_opendevice(d2_df_no_irq | d2_df_no_registercaching);
     if (dev == NULL) {
         __fatal_error("Failed to init GPU device");
+    }
+
+    // Display lists are split into blocks, and the GPU didn't draw past about 78 textured
+    // triangles with the default blocks of 204 entries (4 registers each), so they're large
+    // enough for a batch of triangles or quads (GPU_BATCH_SIZE) in one block.
+    if (d2_setdlistblocksize(dev, GPU_DLIST_BLOCK_SIZE) != D2_OK) {
+        __fatal_error("Failed to set GPU display list block size");
     }
 
     if (d2_inithw(dev, 0) != D2_OK) {
@@ -315,7 +329,10 @@ static void omv_gpu_check_error(uint32_t error, uint32_t line) {
 
 static image_t *gpu_dst_img;
 static image_t *gpu_tex_img;
+// Two render buffers: one is filled while the other one is drawn by the GPU.
+static d2_renderbuffer *gpu_rbuffers[2];
 static d2_renderbuffer *gpu_rbuffer;
+static int gpu_rbuffer_index;
 static int gpu_count;
 static d2_s32 gpu_antialiasing;
 
@@ -354,10 +371,13 @@ static void omv_gpu_setup(void) {
     gpu_count = 0;
 }
 
-// Draws the batch.
+// Starts drawing the batch, once the previous one is drawn, and switches to the other render
+// buffer for the next batch (which is set up with omv_gpu_setup).
 static void omv_gpu_flush(void) {
-    OMV_GPU_CHECK_ERROR(d2_executerenderbuffer(dev, gpu_rbuffer, d2_ef_default));
     OMV_GPU_CHECK_ERROR(d2_flushframe(dev));
+    OMV_GPU_CHECK_ERROR(d2_executerenderbuffer(dev, gpu_rbuffer, d2_ef_default));
+    gpu_rbuffer_index ^= 1;
+    gpu_rbuffer = gpu_rbuffers[gpu_rbuffer_index];
 }
 
 int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear) {
@@ -371,7 +391,10 @@ int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear) {
 
     gpu_dst_img = dst_img;
     gpu_tex_img = tex_img;
-    gpu_rbuffer = d2_getrenderbuffer(dev, 0);
+    gpu_rbuffers[0] = d2_getrenderbuffer(dev, 0);
+    gpu_rbuffers[1] = d2_getrenderbuffer(dev, 1);
+    gpu_rbuffer_index = 0;
+    gpu_rbuffer = gpu_rbuffers[0];
     gpu_antialiasing = d2_getantialiasing(dev);
 
     SCB_CleanInvalidateDCache_by_Addr(dst_img->data, image_size(dst_img));
@@ -413,8 +436,9 @@ void omv_gpu_draw_triangle(const float *xyz, const float *uv) {
     }
 
     float du1 = uv[2] - uv[0], dv1 = uv[3] - uv[1], du2 = uv[4] - uv[0], dv2 = uv[5] - uv[1];
-    float dudx = ((du1 * ey2) - (du2 * ey1)) / det, dudy = ((du2 * ex1) - (du1 * ex2)) / det;
-    float dvdx = ((dv1 * ey2) - (dv2 * ey1)) / det, dvdy = ((dv2 * ex1) - (dv1 * ex2)) / det;
+    float inv = 1.0f / det;
+    float dudx = ((du1 * ey2) - (du2 * ey1)) * inv, dudy = ((du2 * ex1) - (du1 * ex2)) * inv;
+    float dvdx = ((dv1 * ey2) - (dv2 * ey1)) * inv, dvdy = ((dv2 * ex1) - (dv1 * ex2)) * inv;
 
     // The steps are 16:16 fixed point (a tiny triangle can't be drawn anyway).
     if ((fabsf(dudx) > GPU_MAX_STEP) || (fabsf(dudy) > GPU_MAX_STEP) ||
@@ -467,6 +491,7 @@ void omv_gpu_fill_quad(const float *xy, uint32_t color) {
 
 int omv_gpu_end(void) {
     omv_gpu_flush();
+    OMV_GPU_CHECK_ERROR(d2_flushframe(dev));
 
     // Restore what omv_gpu_draw_image doesn't set.
     OMV_GPU_CHECK_ERROR(d2_setantialiasing(dev, gpu_antialiasing));
