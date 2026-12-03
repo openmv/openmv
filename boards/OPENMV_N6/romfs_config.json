@@ -116,7 +116,8 @@
       "type": "tflite",
       "path": "{TOP}/lib/models/hand_landmarks_full_224.tflite",
       "alignment": 32,
-      "profile": "default"
+      "profile": "default",
+      "options": "--enable-virtual-mem-pools-only"
     },
     {
       "type": "tflite",
