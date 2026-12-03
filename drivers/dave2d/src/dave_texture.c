@@ -561,7 +561,8 @@ d2_s32 d2_settexturemapping( d2_device *handle, d2_point x, d2_point y, d2_s32 u
    D2_VALIDATE( handle, D2_INVALIDDEVICE );  /* PRQA S 4130, 3112 */ /* $Misra: #DEBUG_MACRO $*/
 
    ctx = D2_DEV(handle)->ctxselected;
-   ctx->internaldirty |= d2_dirty_material;
+   /* OpenMV: the mapping isn't part of the material: it's written for each shape (see
+    * d2_setuptexture), so the material isn't set up again for each new mapping. */
 
    ctx->texlim[0].x1    = x;
    ctx->texlim[0].y1    = y;

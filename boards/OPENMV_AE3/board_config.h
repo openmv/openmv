@@ -46,6 +46,7 @@ extern unsigned char OMV_BOARD_UID_ADDR[12];    // Unique address.
 
 // GPU configuration
 #define OMV_GPU_ENABLE                  (CORE_M55_HP)
+#define OMV_GPU_3D_ENABLE               (CORE_M55_HP)
 
 // JPEG configuration.
 #define OMV_JPEG_CODEC_ENABLE           (0)

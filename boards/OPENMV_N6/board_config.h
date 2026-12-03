@@ -32,6 +32,7 @@
 // GPU Configuration
 #define OMV_GPU_ENABLE                      (1)
 #define OMV_GPU_NEMA                        (1)
+#define OMV_GPU_3D_ENABLE                   (1)
 #define OMV_GPU_NEMA_BUFFER_SIZE            (32 * 1024)
 
 // VENC Configuration

@@ -1436,6 +1436,28 @@ void imlib_draw_image(image_t *dst_img,
                       imlib_draw_row_callback_t callback,
                       void *callback_arg,
                       void *dst_row_override);
+#if (OMV_GPU_3D_ENABLE == 1)
+// 3D drawing (with the GPU, if OMV_GPU_3D_ENABLE), seen by a virtual camera: view is a 3x4 row-major
+// transform to its axes (x right, y down, z forward, mm), it has a focal length of focal pixels
+// and is centered on dst_img. If clear is true, dst_img is cleared to black first. Returns 0,
+// -1 if it can't be drawn (e.g. without a GPU that can), or -2 if out of memory.
+//
+// Draws a w x h grid of points (x, y, z mm) as a surface, back to front, textured with tex_img
+// at uv (the points' texture coordinates, in pixels): a quad between each 4 neighbours. Cells
+// aren't drawn with a point whose z is *invalid (if not NULL) or nearer than 10 mm to the
+// virtual camera, or if max_jump > 0, across depth steps (of the points' z) larger than
+// max_jump times their nearest point. With cull, cells seen from behind (mirrored on the screen,
+// for a grid of increasing x right and y down) aren't drawn, which is right for a closed surface.
+int imlib_draw_surface(image_t *dst_img, image_t *tex_img, const float *points, const float *uv,
+                       int w, int h, const float *view, float focal, const float *invalid, float max_jump,
+                       bool cull, bool clear);
+// Draws n cubes of size mm (centers are x, y, z mm), back to front, the sides that face the
+// virtual camera, shaded by how much they face it. If values isn't NULL, each cube's value
+// (0 to 1) picks its color in palette (256 RGB565 colors), otherwise cubes are gray. Faces
+// between cubes that touch on a grid of their size (e.g. an occupancy grid's) aren't drawn.
+int imlib_draw_voxels(image_t *dst_img, const float *centers, int n, float size, const float *view,
+                      float focal, const float *values, const uint16_t *palette, bool clear);
+#endif
 void imlib_flood_fill(image_t *img, int x, int y,
                       float seed_threshold, float floating_threshold,
                       int c, bool invert, bool clear_background, image_t *mask);
