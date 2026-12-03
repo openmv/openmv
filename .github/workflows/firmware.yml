@@ -215,7 +215,7 @@ jobs:
         token: ${{ secrets.GITHUB_TOKEN }}
 
     - name: '🔥 Create stable release'
-      uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64
+      uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60
       with:
         draft: true
         files: firmware_*.zip
@@ -266,7 +266,7 @@ jobs:
         token: ${{ secrets.GITHUB_TOKEN }}
 
     - name: '🔥 Create development release'
-      uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64
+      uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60
       with:
         draft: false
         name: Development Release
