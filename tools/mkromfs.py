@@ -108,7 +108,8 @@ def process_entry(entry, vela_args, stedge_args, build_dir):
             vela_compile(file_path, build_dir, vela_args_full.split())
             file_path = os.path.join(build_dir, file_name + ".tflite")
         if stedge_args:
-            stedge_compile(file_path, build_dir, entry["profile"], stedge_args.split())
+            stedge_compile(file_path, build_dir, entry["profile"], stedge_args.split(),
+                           entry.get("options"))
             file_path = os.path.join(build_dir, file_name + ".tflite")
         labels_path = os.path.splitext(_file_path)[0] + ".txt"
         if os.path.exists(labels_path):

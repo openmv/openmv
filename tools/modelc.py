@@ -11,6 +11,7 @@ import sys
 import os
 import csv
 import glob
+import json
 import argparse
 import binascii
 import subprocess
@@ -65,11 +66,27 @@ def vela_compile(model_path, build_dir, vela_args):
         print(C_RESET, file=sys.stderr)
     os.rename(f"{build_dir}/{model}_vela.tflite", f"{build_dir}/{model}.tflite")
 
-def stedge_compile(model_path, build_dir, profile, stedge_args=None):
+def stedge_compile(model_path, build_dir, profile, stedge_args=None, options=None):
     config = os.path.realpath("lib/stai/scripts/neuralart.json")
     model_name = os.path.basename(os.path.splitext(model_path)[0])
     model_ext = os.path.splitext(model_path)[1]
     output_dir = os.path.join(build_dir, model_name)
+
+    # Neural Art compiler options can only be passed in a profile, so add
+    # the model's options to a copy of the config. The memory pool path is
+    # relative to the config, so make it absolute in the copy.
+    if options:
+        with open(config) as f:
+            neuralart = json.load(f)
+        neuralart_profile = neuralart["Profiles"][profile]
+        neuralart_profile["options"] += " " + options
+        neuralart_profile["memory_pool"] = os.path.join(
+            os.path.dirname(config), neuralart_profile["memory_pool"]
+        )
+        os.makedirs(output_dir, exist_ok=True)
+        config = os.path.join(output_dir, "neuralart.json")
+        with open(config, "w") as f:
+            json.dump(neuralart, f, indent=4)
 
     # Remove any Make-related variables that could leak
     env = os.environ.copy()
@@ -128,6 +145,7 @@ if __name__ == '__main__':
     parser.add_argument('--vela-args', action = 'store', help='Vela compiler args.')
     parser.add_argument('--stedge-args', action = 'store', help='STEdge AI tools args.')
     parser.add_argument('--stedge-profile', action = 'store', help='STEdge AI tools profile.', default="default")
+    parser.add_argument('--stedge-options', action = 'store', help='Neural Art compiler options to add to the profile.')
     args = parser.parse_args()
 
     if args.vela_args:
@@ -135,6 +153,7 @@ if __name__ == '__main__':
         vela_compile(args.input, args.build_dir, args.vela_args.split())
     elif args.stedge_args:
         # Compile the model using STEdge AI tools.
-        stedge_compile(args.input, args.build_dir, args.stedge_profile, args.stedge_args.split())
+        stedge_compile(args.input, args.build_dir, args.stedge_profile, args.stedge_args.split(),
+                       args.stedge_options)
     else:
         parser.print_help(sys.stderr)
