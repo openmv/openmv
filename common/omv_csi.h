@@ -346,6 +346,9 @@ typedef enum {
     OMV_CSI_IOCTL_TOF_SET_MODE                    = 0x506,
     OMV_CSI_IOCTL_TOF_GET_MODE                    = 0x507,
     OMV_CSI_IOCTL_TOF_GET_INTRINSICS              = 0x508,
+    // Each zone's depth is its nearest valid reading of the last n frames (1 for none).
+    OMV_CSI_IOCTL_TOF_SET_FILTER                  = 0x509,
+    OMV_CSI_IOCTL_TOF_GET_FILTER                  = 0x50A,
 
     // Internal requests, not exported to Python.
     OMV_CSI_IOCTL_UPDATE_AGC_AEC                  = 0xF00,

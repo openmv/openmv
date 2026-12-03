@@ -72,8 +72,20 @@
 #define VL53L9CX_CMD_DSS_UNMAP          (0x0B)
 #define VL53L9CX_CMD_TIMEOUT_MS         (30)
 
-// Bit 15 of each depth sample is a flag, not part of the distance.
+// Bit 15 of each depth sample is set when the zone has a valid return, not part of the
+// distance. Zones without one (no target in range, or the sensor's own short false
+// returns of a few cm) have it clear.
 #define VL53L9CX_DEPTH_MASK             (0x7FFF)
+#define VL53L9CX_DEPTH_VALID            (0x8000)
+
+// Zones on an edge switch between the near and the far surface from frame to frame. Where a
+// zone's valid readings of the last frames (OMV_CSI_IOCTL_TOF_SET_FILTER: by default 3, up
+// to VL53L9CX_FILTER_MAX) spread more than 1/VL53L9CX_FILTER_SPREAD of the nearest, its depth
+// is the nearest, and otherwise the current reading (the nearest would read noisy surfaces
+// short), or the nearest if there's none.
+#define VL53L9CX_FILTER_DEFAULT         (3)
+#define VL53L9CX_FILTER_MAX             (8)
+#define VL53L9CX_FILTER_SPREAD          (10)
 
 // Calibration data returned by vl53l9_get_calib_data(). The distance
 // offsets of the 54x42 zones are 6-bit signed values in mm, stored column
@@ -186,6 +198,12 @@ typedef struct vl53l9cx_state {
     vbuffer_t *frame;
     // Allocated while streaming, and freed on abort.
     vl53l9cx_calib_t *calib;
+    // The filter's frames, and their depth (mm, 0 without a valid return), allocated while
+    // streaming if there's more than one: the next one to write, and how many are written.
+    uint8_t filter_frames;
+    uint16_t *history;
+    uint8_t history_index;
+    uint8_t history_count;
     // The lens' optical center offset in SPADs, read at reset.
     bool lens_read;
     float lens_x;
@@ -526,18 +544,49 @@ static void update_offsets(omv_csi_t *csi) {
     }
 }
 
-// Applies the calibration offsets to the depth of the frame.
+// The distance of a depth sample in mm, 0 if the zone has no valid return.
+static inline int32_t depth_mm(uint16_t sample) {
+    return (sample & VL53L9CX_DEPTH_VALID) ? (sample & VL53L9CX_DEPTH_MASK) : 0;
+}
+
+// Applies the calibration offsets to the depth of the frame, and the filter.
 static void correct_frame(omv_csi_t *csi) {
     vl53l9cx_state_t *state = csi->priv;
     const vl53l9cx_calib_t *calib = state->calib;
     uint16_t *depth = (uint16_t *) state->frame->data;
+    size_t n = plane_size(csi);
+    uint16_t *slot = NULL;
 
-    for (size_t i = 0; i < plane_size(csi); i++) {
-        int32_t mm = depth[i] & VL53L9CX_DEPTH_MASK;
+    if (state->history) {
+        slot = state->history + (state->history_index * n);
+        state->history_index = (state->history_index + 1) % state->filter_frames;
+        state->history_count = IM_MIN(state->history_count + 1, state->filter_frames);
+    }
+
+    for (size_t i = 0; i < n; i++) {
+        int32_t mm = depth_mm(depth[i]);
         if (mm) {
             mm = IM_CLAMP(mm + calib->offsets[i] + calib->global, 0, VL53L9CX_DEPTH_MASK);
-            depth[i] = (depth[i] & ~VL53L9CX_DEPTH_MASK) | mm;
         }
+
+        if (slot) {
+            // The nearest and farthest valid readings, 0 is no return.
+            int32_t near = 0, far = 0;
+            slot[i] = mm;
+            for (size_t k = 0; k < state->history_count; k++) {
+                int32_t v = state->history[(k * n) + i];
+                if (v) {
+                    near = (!near || v < near) ? v : near;
+                    far = IM_MAX(far, v);
+                }
+            }
+
+            if (!mm || ((far - near) * VL53L9CX_FILTER_SPREAD) > near) {
+                mm = near;
+            }
+        }
+
+        depth[i] = mm ? (VL53L9CX_DEPTH_VALID | mm) : 0;
     }
 }
 
@@ -613,9 +662,33 @@ static int stop(omv_csi_t *csi) {
         uma_free(state->calib);
     }
 
+    if (state->history) {
+        uma_free(state->history);
+    }
+
     state->frame = NULL;
     state->calib = NULL;
+    state->history = NULL;
     return ret;
+}
+
+// (Re)allocates the filter's history for the current resolution, empty.
+static int alloc_history(omv_csi_t *csi) {
+    vl53l9cx_state_t *state = csi->priv;
+
+    if (state->history) {
+        uma_free(state->history);
+        state->history = NULL;
+    }
+
+    state->history_index = 0;
+    state->history_count = 0;
+    if (state->filter_frames > 1 &&
+        !(state->history = uma_malloc(state->filter_frames * plane_size(csi) * sizeof(uint16_t),
+                                      UMA_PERSIST | UMA_MAYBE))) {
+        return -1;
+    }
+    return 0;
 }
 
 // Starts streaming into the framebuffers. Must be called in standby.
@@ -626,6 +699,11 @@ static int start(omv_csi_t *csi) {
     if (framebuffer_get_buffer_size(csi->fb) < get_framebuffer_size(csi) ||
         !(state->calib = uma_malloc(sizeof(vl53l9cx_calib_t), UMA_PERSIST | UMA_MAYBE)) ||
         read_calibration(csi) != 0) {
+        stop(csi);
+        return -1;
+    }
+
+    if (alloc_history(csi) != 0) {
         stop(csi);
         return -1;
     }
@@ -930,7 +1008,7 @@ static void read_planes(omv_csi_t *csi, float *data) {
                 float value;
 
                 if (id == OMV_CSI_TOF_PLANE_DEPTH) {
-                    value = src[j] & VL53L9CX_DEPTH_MASK;
+                    value = depth_mm(src[j]);
                 } else {
                     uint32_t spads = state->dss_spads[dss_index(csi, j)] * zones;
 
@@ -972,6 +1050,24 @@ static int ioctl(omv_csi_t *csi, int request, void *arg) {
             }
             state->context = (a->ivalue == OMV_CSI_TOF_MODE_RANGE) ? VL53L9_CONTEXT_LONG : VL53L9_CONTEXT_SHORT;
             ret = reconfigure(csi);
+            break;
+        }
+        case OMV_CSI_IOCTL_TOF_SET_FILTER: {
+            if (a->ivalue < 1 || a->ivalue > VL53L9CX_FILTER_MAX) {
+                ret = -1;
+                break;
+            }
+            state->filter_frames = a->ivalue;
+            // While streaming, frames are filtered in snapshot(), so the history is
+            // reallocated without stopping the sensor. Otherwise, start() allocates it.
+            if (state->streaming && alloc_history(csi) != 0) {
+                state->filter_frames = 1;
+                ret = -1;
+            }
+            break;
+        }
+        case OMV_CSI_IOCTL_TOF_GET_FILTER: {
+            a->ivalue = state->filter_frames;
             break;
         }
         case OMV_CSI_IOCTL_TOF_GET_INTRINSICS: {
@@ -1101,6 +1197,7 @@ static int reset(omv_csi_t *csi) {
     state->planes = VL53L9CX_PLANES_ALL;
     state->min_mm = VL53L9CX_MIN_MM_DEFAULT;
     state->max_mm = VL53L9CX_MAX_MM_DEFAULT;
+    state->filter_frames = VL53L9CX_FILTER_DEFAULT;
 
     // Reading planes needs no pixel format, snapshots render to grayscale by default.
     csi->pixformat = PIXFORMAT_GRAYSCALE;
@@ -1155,7 +1252,7 @@ static void fill_image(omv_csi_t *csi, image_t *image) {
     for (int32_t y = 0; y < view.h; y++) {
         for (int32_t x = 0; x < view.w; x++) {
             size_t j = view.origin + x * view.x_stride + y * view.y_stride;
-            int32_t mm = depth[j] & VL53L9CX_DEPTH_MASK;
+            int32_t mm = depth_mm(depth[j]);
             uint8_t value = 0;
 
             if (mm && (!signal || signal[j])) {
