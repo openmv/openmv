@@ -22,9 +22,10 @@
 #
 # Rules for building firmware object files
 
-# Ensure all necessary directories exist
+# Ensure all necessary directories exist. MicroPython's build directory is made here too:
+# its sub-make has order-only rules on its BUILD that no rule of its own creates.
 FIRM_DIRS:
-	$(MKDIR) -p $(sort $(BUILD) $(FW_DIR) $(dir $(OMV_FIRM_OBJ)))
+	$(MKDIR) -p $(sort $(BUILD) $(BUILD)/$(MICROPY_DIR) $(FW_DIR) $(dir $(OMV_FIRM_OBJ)))
 
 # Compile C source files to object files
 $(BUILD)/%.o : %.c
