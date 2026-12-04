@@ -737,7 +737,7 @@ static inline v128_t vset_s64(v128_t v0, uint32_t n, int64_t x) {
 #else
 static inline v128_t vdup_u8(uint8_t x) {
     return (v128_t) {
-        .u32 = { x * 0x01010101 }
+        .u32 = { x * 0x01010101U }
     };
 }
 #endif
@@ -748,7 +748,7 @@ static inline v128_t vdup_u8(uint8_t x) {
 #else
 static inline v128_t vdup_s8(int8_t x) {
     return (v128_t) {
-        .s32 = { (x & 0xFF) * 0x01010101 }
+        .u32 = { (uint8_t) x * 0x01010101U }
     };
 }
 #endif
@@ -759,7 +759,7 @@ static inline v128_t vdup_s8(int8_t x) {
 #else
 static inline v128_t vdup_u16(uint16_t x) {
     return (v128_t) {
-        .u32 = { x * 0x00010001 }
+        .u32 = { x * 0x00010001U }
     };
 }
 #endif
@@ -770,7 +770,7 @@ static inline v128_t vdup_u16(uint16_t x) {
 #else
 static inline v128_t vdup_s16(int16_t x) {
     return (v128_t) {
-        .s32 = { (x & 0xFFFF) * 0x00010001 }
+        .u32 = { (uint16_t) x * 0x00010001U }
     };
 }
 #endif
