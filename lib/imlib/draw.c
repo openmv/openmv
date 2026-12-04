@@ -5562,6 +5562,9 @@ int imlib_draw_surface(image_t *dst_img, image_t *tex_img, const float *points, 
     float cx = dst_img->w / 2.0f;
     float cy = dst_img->h / 2.0f;
 
+    // The box around the projected points, for the GPU (omv_gpu_begin).
+    float b_x0 = FLT_MAX, b_y0 = FLT_MAX, b_x1 = -FLT_MAX, b_y1 = -FLT_MAX;
+
     for (int i = 0; i < n; i++) {
         const float *p = points + (i * 3);
         float *q = proj + (i * 3);
@@ -5575,6 +5578,10 @@ int imlib_draw_surface(image_t *dst_img, image_t *tex_img, const float *points, 
                 q[0] = cx + ((focal * x) / z);
                 q[1] = cy + ((focal * y) / z);
                 q[2] = z;
+                b_x0 = fminf(b_x0, q[0]);
+                b_y0 = fminf(b_y0, q[1]);
+                b_x1 = fmaxf(b_x1, q[0]);
+                b_y1 = fmaxf(b_y1, q[1]);
             }
         }
     }
@@ -5623,7 +5630,8 @@ int imlib_draw_surface(image_t *dst_img, image_t *tex_img, const float *points, 
 
     imlib_draw_3d_sort(keys, depth, drawn, z_min, z_max, order, count);
 
-    if (omv_gpu_begin(dst_img, tex_img, clear)) {
+    float bounds[4] = { b_x0, b_y0, b_x1, b_y1 };
+    if (omv_gpu_begin(dst_img, tex_img, clear, bounds)) {
         uma_free(buf);
         return -1;
     }
@@ -5702,11 +5710,19 @@ int imlib_draw_voxels(image_t *dst_img, const float *centers, int n, float size,
     }
 
     float z_min = FLT_MAX, z_max = 0.0f;
+    // The box around the drawn cubes' centers, for the GPU's bounds (below).
+    float lo0 = FLT_MAX, lo1 = FLT_MAX, lo2 = FLT_MAX, hi0 = -FLT_MAX, hi1 = -FLT_MAX, hi2 = -FLT_MAX;
     int drawn = 0;
     for (int i = 0; i < n; i++) {
         const float *p = centers + (i * 3);
         float z = (view[8] * p[0]) + (view[9] * p[1]) + (view[10] * p[2]) + view[11];
         if (z > (IMLIB_DRAW_3D_NEAR_MM + size)) {
+            lo0 = fminf(lo0, p[0]);
+            lo1 = fminf(lo1, p[1]);
+            lo2 = fminf(lo2, p[2]);
+            hi0 = fmaxf(hi0, p[0]);
+            hi1 = fmaxf(hi1, p[1]);
+            hi2 = fmaxf(hi2, p[2]);
             z_min = fminf(z_min, z);
             z_max = fmaxf(z_max, z);
             depth[drawn] = z;
@@ -5766,7 +5782,29 @@ int imlib_draw_voxels(image_t *dst_img, const float *centers, int n, float size,
         }
     }
 
-    if (omv_gpu_begin(dst_img, NULL, clear)) {
+    // The box around every cube's corners on the screen, for the GPU (omv_gpu_begin): the box
+    // around the centers in the virtual camera (x, y from the corners of the box around them,
+    // z exactly), corners at most r from their cube's center on each axis, and x / z and y / z
+    // largest and smallest at the corners of the box around those.
+    float r = half * 1.7320508f, z_lo = z_min - r, z_hi = z_max + r;
+    float bounds[4], *box = NULL;
+    if (drawn && (z_lo > IMLIB_DRAW_3D_NEAR_MM)) {
+        float lo[3] = { lo0, lo1, lo2 }, hi[3] = { hi0, hi1, hi2 };
+        float x_lo = view[3] - r, x_hi = view[3] + r, y_lo = view[7] - r, y_hi = view[7] + r;
+        for (int k = 0; k < 3; k++) {
+            x_lo += fminf(view[k] * lo[k], view[k] * hi[k]);
+            x_hi += fmaxf(view[k] * lo[k], view[k] * hi[k]);
+            y_lo += fminf(view[4 + k] * lo[k], view[4 + k] * hi[k]);
+            y_hi += fmaxf(view[4 + k] * lo[k], view[4 + k] * hi[k]);
+        }
+        bounds[0] = (dst_img->w / 2.0f) + (focal * fminf(x_lo / z_lo, x_lo / z_hi));
+        bounds[1] = (dst_img->h / 2.0f) + (focal * fminf(y_lo / z_lo, y_lo / z_hi));
+        bounds[2] = (dst_img->w / 2.0f) + (focal * fmaxf(x_hi / z_lo, x_hi / z_hi));
+        bounds[3] = (dst_img->h / 2.0f) + (focal * fmaxf(y_hi / z_lo, y_hi / z_hi));
+        box = bounds;
+    }
+
+    if (omv_gpu_begin(dst_img, NULL, clear, box)) {
         if (grid) {
             uma_free(grid);
         }

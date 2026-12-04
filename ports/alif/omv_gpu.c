@@ -326,6 +326,11 @@ static void omv_gpu_check_error(uint32_t error, uint32_t line) {
 #define GPU_MAX_COORD   (2000.0f)
 // The most the texture coordinates can change per pixel, in texels.
 #define GPU_MAX_STEP    (16384.0f)
+// Triangles are split until their linearly mapped texture is at most this many pixels off
+// (perspective correct texturing), and edges off the GPU's coordinates are split until
+// they're this long (in pixels) (omv_gpu_split_triangle).
+#define GPU_SPLIT_ERROR     (1.0f)
+#define GPU_SPLIT_LENGTH    (256.0f)
 
 static image_t *gpu_dst_img;
 static image_t *gpu_tex_img;
@@ -335,6 +340,8 @@ static d2_renderbuffer *gpu_rbuffer;
 static int gpu_rbuffer_index;
 static int gpu_count;
 static d2_s32 gpu_antialiasing;
+// Whether everything drawn is in the GPU's coordinates (from omv_gpu_begin's bounds).
+static bool gpu_in_range;
 
 // Sets up the GPU to draw into gpu_dst_img (from gpu_tex_img), for a new batch.
 static void omv_gpu_setup(void) {
@@ -380,7 +387,7 @@ static void omv_gpu_flush(void) {
     gpu_rbuffer = gpu_rbuffers[gpu_rbuffer_index];
 }
 
-int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear) {
+int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear, const float *bounds) {
     // Only RGB565 images are drawn into, from RGB565 or GRAYSCALE textures.
     if ((dst_img->pixfmt != PIXFORMAT_RGB565) ||
         (tex_img && (tex_img->pixfmt != PIXFORMAT_RGB565) && (tex_img->pixfmt != PIXFORMAT_GRAYSCALE)) ||
@@ -391,6 +398,8 @@ int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear) {
 
     gpu_dst_img = dst_img;
     gpu_tex_img = tex_img;
+    gpu_in_range = bounds && (bounds[0] > -GPU_MAX_COORD) && (bounds[1] > -GPU_MAX_COORD) &&
+                   (bounds[2] < GPU_MAX_COORD) && (bounds[3] < GPU_MAX_COORD);
     gpu_rbuffers[0] = d2_getrenderbuffer(dev, 0);
     gpu_rbuffers[1] = d2_getrenderbuffer(dev, 1);
     gpu_rbuffer_index = 0;
@@ -421,9 +430,11 @@ static inline bool omv_gpu_in_range(float x, float y) {
     return (fabsf(x) < GPU_MAX_COORD) && (fabsf(y) < GPU_MAX_COORD);
 }
 
-void omv_gpu_draw_triangle(const float *xyz, const float *uv) {
+// Draws a triangle (nothing if check and it's off the GPU's coordinates), textured if there's
+// a texture.
+static OMV_ATTR_ALWAYS_INLINE void omv_gpu_render_triangle_inline(const float *xyz, const float *uv, bool check) {
     float x0 = xyz[0], y0 = xyz[1], x1 = xyz[3], y1 = xyz[4], x2 = xyz[6], y2 = xyz[7];
-    if (!omv_gpu_in_range(x0, y0) || !omv_gpu_in_range(x1, y1) || !omv_gpu_in_range(x2, y2)) {
+    if (check && (!omv_gpu_in_range(x0, y0) || !omv_gpu_in_range(x1, y1) || !omv_gpu_in_range(x2, y2))) {
         return;
     }
 
@@ -435,26 +446,30 @@ void omv_gpu_draw_triangle(const float *xyz, const float *uv) {
         return;
     }
 
-    float du1 = uv[2] - uv[0], dv1 = uv[3] - uv[1], du2 = uv[4] - uv[0], dv2 = uv[5] - uv[1];
-    float inv = 1.0f / det;
-    float dudx = ((du1 * ey2) - (du2 * ey1)) * inv, dudy = ((du2 * ex1) - (du1 * ex2)) * inv;
-    float dvdx = ((dv1 * ey2) - (dv2 * ey1)) * inv, dvdy = ((dv2 * ex1) - (dv1 * ex2)) * inv;
-
-    // The steps are 16:16 fixed point (a tiny triangle can't be drawn anyway).
-    if ((fabsf(dudx) > GPU_MAX_STEP) || (fabsf(dudy) > GPU_MAX_STEP) ||
-        (fabsf(dvdx) > GPU_MAX_STEP) || (fabsf(dvdy) > GPU_MAX_STEP)) {
-        return;
-    }
-
-    // The first corner, rounded to the GPU's coordinates, and u, v there.
+    // The first corner, rounded to the GPU's coordinates.
     d2_point px0 = (d2_point) lrintf(x0 * 16.0f), py0 = (d2_point) lrintf(y0 * 16.0f);
-    float ox = (px0 / 16.0f) - x0, oy = (py0 / 16.0f) - y0;
-    float u0 = uv[0] + (dudx * ox) + (dudy * oy), v0 = uv[1] + (dvdx * ox) + (dvdy * oy);
 
-    OMV_GPU_CHECK_ERROR(d2_settexturemapping(dev, px0, py0,
-                                             (d2_s32) (u0 * 65536.0f), (d2_s32) (v0 * 65536.0f),
-                                             (d2_s32) (dudx * 65536.0f), (d2_s32) (dudy * 65536.0f),
-                                             (d2_s32) (dvdx * 65536.0f), (d2_s32) (dvdy * 65536.0f)));
+    if (gpu_tex_img) {
+        float du1 = uv[2] - uv[0], dv1 = uv[3] - uv[1], du2 = uv[4] - uv[0], dv2 = uv[5] - uv[1];
+        float inv = 1.0f / det;
+        float dudx = ((du1 * ey2) - (du2 * ey1)) * inv, dudy = ((du2 * ex1) - (du1 * ex2)) * inv;
+        float dvdx = ((dv1 * ey2) - (dv2 * ey1)) * inv, dvdy = ((dv2 * ex1) - (dv1 * ex2)) * inv;
+
+        // The steps are 16:16 fixed point (a tiny triangle can't be drawn anyway).
+        if ((fabsf(dudx) > GPU_MAX_STEP) || (fabsf(dudy) > GPU_MAX_STEP) ||
+            (fabsf(dvdx) > GPU_MAX_STEP) || (fabsf(dvdy) > GPU_MAX_STEP)) {
+            return;
+        }
+
+        // u, v at the first corner.
+        float ox = (px0 / 16.0f) - x0, oy = (py0 / 16.0f) - y0;
+        float u0 = uv[0] + (dudx * ox) + (dudy * oy), v0 = uv[1] + (dvdx * ox) + (dvdy * oy);
+
+        OMV_GPU_CHECK_ERROR(d2_settexturemapping(dev, px0, py0,
+                                                 (d2_s32) (u0 * 65536.0f), (d2_s32) (v0 * 65536.0f),
+                                                 (d2_s32) (dudx * 65536.0f), (d2_s32) (dudy * 65536.0f),
+                                                 (d2_s32) (dvdx * 65536.0f), (d2_s32) (dvdy * 65536.0f)));
+    }
 
     // Triangles are drawn clockwise on the screen (y down).
     d2_point px1 = (d2_point) lrintf(x1 * 16.0f), py1 = (d2_point) lrintf(y1 * 16.0f);
@@ -467,10 +482,52 @@ void omv_gpu_draw_triangle(const float *xyz, const float *uv) {
     omv_gpu_next();
 }
 
+static void omv_gpu_render_triangle(const float *xyz, const float *uv) {
+    omv_gpu_render_triangle_inline(xyz, uv, true);
+}
+
+// Whether an edge is split: if it's off the GPU's coordinates and long, or if its texture,
+// mapped linearly, would be more than GPU_SPLIT_ERROR pixels off at its middle. It only
+// depends on the edge, so triangles that share it split it the same way.
+static inline bool omv_gpu_split_edge(const omv_gpu_vertex_t *a, const omv_gpu_vertex_t *b) {
+    float length = fabsf(b->x - a->x) + fabsf(b->y - a->y);
+    if (!omv_gpu_in_range(a->x, a->y) || !omv_gpu_in_range(b->x, b->y)) {
+        return length > GPU_SPLIT_LENGTH;
+    }
+    return gpu_tex_img && ((length * fabsf(a->z - b->z)) > (2.0f * GPU_SPLIT_ERROR * (a->z + b->z)));
+}
+
+void omv_gpu_draw_triangle(const float *xyz, const float *uv) {
+    float x0 = xyz[0], y0 = xyz[1], x1 = xyz[3], y1 = xyz[4], x2 = xyz[6], y2 = xyz[7];
+
+    // The texture is mapped linearly over each triangle drawn, so triangles are split where
+    // that's visible, or where they're off the GPU's coordinates. None of the triangle's edges
+    // is split if it's in the GPU's coordinates and its texture error is small by its size
+    // (|dx| + |dy| of its box) and depth range: for every edge, length <= size,
+    // |z0 - z1| <= z_max - z_min and z0 + z1 >= 2 * z_min.
+    float x_min = fminf(fminf(x0, x1), x2), x_max = fmaxf(fmaxf(x0, x1), x2);
+    float y_min = fminf(fminf(y0, y1), y2), y_max = fmaxf(fmaxf(y0, y1), y2);
+    bool split = !gpu_in_range && ((x_min <= -GPU_MAX_COORD) || (x_max >= GPU_MAX_COORD) ||
+                                   (y_min <= -GPU_MAX_COORD) || (y_max >= GPU_MAX_COORD));
+    if (!split && gpu_tex_img) {
+        float z_min = fminf(fminf(xyz[2], xyz[5]), xyz[8]), z_max = fmaxf(fmaxf(xyz[2], xyz[5]), xyz[8]);
+        split = (((x_max - x_min) + (y_max - y_min)) * (z_max - z_min)) > (4.0f * GPU_SPLIT_ERROR * z_min);
+    }
+
+    if (split) {
+        omv_gpu_split_triangle(xyz, uv, gpu_dst_img, omv_gpu_split_edge, omv_gpu_render_triangle);
+    } else {
+        omv_gpu_render_triangle_inline(xyz, uv, false);
+    }
+}
+
 void omv_gpu_fill_quad(const float *xy, uint32_t color) {
     d2_point p[8];
     for (int i = 0; i < 4; i++) {
-        if (!omv_gpu_in_range(xy[i * 2], xy[(i * 2) + 1])) {
+        // A quad off the GPU's coordinates is drawn as two triangles, split until they fit.
+        if (!gpu_in_range && !omv_gpu_in_range(xy[i * 2], xy[(i * 2) + 1])) {
+            OMV_GPU_CHECK_ERROR(d2_setcolor(dev, 0, 0xFF000000 | color));
+            omv_gpu_split_quad(xy, gpu_dst_img, omv_gpu_split_edge, omv_gpu_render_triangle);
             return;
         }
         p[i * 2] = (d2_point) lrintf(xy[i * 2] * 16.0f);

@@ -202,8 +202,17 @@ int omv_gpu_draw_image(image_t *src_img,
 // The command list of the triangles or quads being drawn (omv_gpu_begin to omv_gpu_end).
 static nema_cmdlist_t gpu_cl;
 static image_t *gpu_dst_img;
+static bool gpu_textured;
+static uint32_t gpu_color;
+// Whether shapes are checked for edges to split (unless everything drawn is small enough).
+static bool gpu_split;
 
-int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear) {
+// Triangles and quads larger than about 3000x3000 pixels are silently not drawn (the GPU's
+// fixed point edge equations overflow), so edges longer than this (|dx| + |dy| in pixels) are
+// split at their middle (omv_gpu_split_triangle).
+#define GPU_SPLIT_LENGTH    (2048.0f)
+
+int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear, const float *bounds) {
     if (((dst_img->pixfmt != PIXFORMAT_RGB565) && (dst_img->pixfmt != PIXFORMAT_GRAYSCALE)) ||
         (tex_img && (tex_img->pixfmt != PIXFORMAT_RGB565) && (tex_img->pixfmt != PIXFORMAT_GRAYSCALE))) {
         return -1;
@@ -249,17 +258,58 @@ int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear) {
     nema_enable_aa(false, false, false, false);
     nema_tri_cull(NEMA_CULL_NONE);
     gpu_dst_img = dst_img;
+    gpu_textured = tex_img != NULL;
+    // No edge is longer than the box around everything drawn (|dx| + |dy|).
+    gpu_split = !bounds || (((bounds[2] - bounds[0]) + (bounds[3] - bounds[1])) > GPU_SPLIT_LENGTH);
     return 0;
 }
 
+static void omv_gpu_render_triangle(const float *xyz, const float *uv) {
+    if (gpu_textured) {
+        nema_blit_tri_uv(xyz[0], xyz[1], xyz[2], xyz[3], xyz[4], xyz[5], xyz[6], xyz[7], xyz[8],
+                         uv[0], uv[1], uv[2], uv[3], uv[4], uv[5]);
+    } else {
+        nema_fill_triangle_f(xyz[0], xyz[1], xyz[3], xyz[4], xyz[6], xyz[7], gpu_color);
+    }
+}
+
+// Whether an edge is split. It only depends on the edge, so triangles that share it split it
+// the same way.
+static inline bool omv_gpu_split_edge(const omv_gpu_vertex_t *a, const omv_gpu_vertex_t *b) {
+    return (fabsf(b->x - a->x) + fabsf(b->y - a->y)) > GPU_SPLIT_LENGTH;
+}
+
+// Whether a shape's corners (x, y, every stride floats) have an edge to split.
+static inline bool omv_gpu_split_shape(const float *p, int n, int stride) {
+    for (int i = 0, j = n - 1; i < n; j = i++) {
+        if ((fabsf(p[i * stride] - p[j * stride]) + fabsf(p[(i * stride) + 1] - p[(j * stride) + 1])) > GPU_SPLIT_LENGTH) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void omv_gpu_draw_triangle(const float *xyz, const float *uv) {
+    if (gpu_split && omv_gpu_split_shape(xyz, 3, 3)) {
+        omv_gpu_split_triangle(xyz, uv, gpu_dst_img, omv_gpu_split_edge, omv_gpu_render_triangle);
+        return;
+    }
+
     nema_blit_tri_uv(xyz[0], xyz[1], xyz[2], xyz[3], xyz[4], xyz[5], xyz[6], xyz[7], xyz[8],
                      uv[0], uv[1], uv[2], uv[3], uv[4], uv[5]);
 }
 
 void omv_gpu_fill_quad(const float *xy, uint32_t color) {
-    nema_fill_quad_f(xy[0], xy[1], xy[2], xy[3], xy[4], xy[5], xy[6], xy[7],
-                     nema_rgba((color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF, 255));
+    uint32_t rgba = nema_rgba((color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF, 255);
+
+    // A quad with a long edge is drawn as two triangles, split until they're small enough.
+    if (gpu_split && omv_gpu_split_shape(xy, 4, 2)) {
+        gpu_color = rgba;
+        omv_gpu_split_quad(xy, gpu_dst_img, omv_gpu_split_edge, omv_gpu_render_triangle);
+        return;
+    }
+
+    nema_fill_quad_f(xy[0], xy[1], xy[2], xy[3], xy[4], xy[5], xy[6], xy[7], rgba);
 }
 
 int omv_gpu_end(void) {

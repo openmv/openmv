@@ -62,8 +62,10 @@ int omv_gpu_draw_image(image_t *src_img,
 // With tex_img, only textured triangles can be drawn (omv_gpu_draw_triangle), without it,
 // only filled quads (omv_gpu_fill_quad). It returns 0, or -1 if the GPU can't draw into
 // dst_img or from tex_img (then nothing else is called). omv_gpu_end() finishes drawing
-// and returns 0 on success.
-int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear);
+// and returns 0 on success. bounds, if not NULL, is x_min, y_min, x_max, y_max around every
+// corner that will be drawn (in pixels of dst_img), which lets the GPU skip checking each
+// shape for what it can't draw.
+int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear, const float *bounds);
 int omv_gpu_end(void);
 
 // A triangle: xyz are x, y (in pixels of dst_img) and z (its distance, for perspective
