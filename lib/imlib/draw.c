@@ -5498,7 +5498,7 @@ void imlib_flood_fill(image_t *img, int x, int y,
 #endif // IMLIB_ENABLE_FLOOD_FILL
 
 // 3D drawing: surfaces and cubes, seen by a virtual camera. Their corners are projected and
-// sorted back to front here, in fast memory (UMA_FAST) if there's room, as it's read and
+// sorted back to front here, in fast memory (DTCM on the AE3) if there's room, as it's read and
 // written a lot, and the triangles and quads are drawn by the GPU (omv_gpu.h), on boards whose
 // GPU can (OMV_GPU_3D_ENABLE).
 #if (OMV_GPU_3D_ENABLE == 1)
@@ -5545,7 +5545,7 @@ int imlib_draw_surface(image_t *dst_img, image_t *tex_img, const float *points, 
     // distance of each drawn cell, the order of the cells, the bucket counts, the cells.
     size_t size = (n * 3 * sizeof(float)) + (cells * sizeof(float)) + (cells * sizeof(uint32_t)) +
                   (IMLIB_DRAW_3D_DEPTH_BUCKETS * sizeof(uint32_t)) + (cells * sizeof(uint16_t));
-    uint8_t *buf = uma_malloc(size, UMA_FAST | UMA_MAYBE);
+    uint8_t *buf = uma_malloc(size, UMA_FAST | UMA_DTCM | UMA_MAYBE);
     if (!buf) {
         return -2;
     }
@@ -5679,7 +5679,7 @@ int imlib_draw_voxels(image_t *dst_img, const float *centers, int n, float size,
     // bucket counts, the cubes.
     size_t bytes = (n * sizeof(float)) + (n * sizeof(uint32_t)) + (IMLIB_DRAW_3D_DEPTH_BUCKETS * sizeof(uint32_t)) +
                    (n * sizeof(uint16_t));
-    uint8_t *buf = uma_malloc(bytes, UMA_FAST | UMA_MAYBE);
+    uint8_t *buf = uma_malloc(bytes, UMA_FAST | UMA_DTCM | UMA_MAYBE);
     if (!buf) {
         return -2;
     }
@@ -5725,7 +5725,7 @@ int imlib_draw_voxels(image_t *dst_img, const float *centers, int n, float size,
         while (mask < (2u * drawn)) {
             mask = (mask << 1) | 1;
         }
-        grid = uma_malloc(((n * 3) + (mask + 1)) * sizeof(int32_t), UMA_FAST | UMA_MAYBE);
+        grid = uma_malloc(((n * 3) + (mask + 1)) * sizeof(int32_t), UMA_FAST | UMA_DTCM | UMA_MAYBE);
     }
 
     if (grid) {
