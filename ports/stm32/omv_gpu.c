@@ -202,6 +202,10 @@ int omv_gpu_draw_image(image_t *src_img,
 // The command list of the triangles or quads being drawn (omv_gpu_begin to omv_gpu_end).
 static nema_cmdlist_t gpu_cl;
 static image_t *gpu_dst_img;
+// The anti-aliased edges of the next shapes (omv_gpu_set_aa), and those set in the command
+// list (bit i is edge i).
+static uint32_t gpu_aa;
+static uint32_t gpu_aa_edges;
 static bool gpu_textured;
 static uint32_t gpu_color;
 // Whether shapes are checked for edges to split (unless everything drawn is small enough).
@@ -212,7 +216,7 @@ static bool gpu_split;
 // split at their middle (omv_gpu_split_triangle).
 #define GPU_SPLIT_LENGTH    (2048.0f)
 
-int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear, const float *bounds) {
+int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear, bool antialias, const float *bounds) {
     if (((dst_img->pixfmt != PIXFORMAT_RGB565) && (dst_img->pixfmt != PIXFORMAT_GRAYSCALE)) ||
         (tex_img && (tex_img->pixfmt != PIXFORMAT_RGB565) && (tex_img->pixfmt != PIXFORMAT_GRAYSCALE))) {
         return -1;
@@ -250,12 +254,14 @@ int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear, const float *b
     if (tex_img) {
         nema_bind_src_tex((uintptr_t) tex_img->data, tex_img->w, tex_img->h,
                           omv_gpu_pixfmt(tex_img->pixfmt), -1, NEMA_FILTER_BL);
-        nema_set_blend_blit(NEMA_BL_SRC);
+        nema_set_blend_blit(antialias ? NEMA_BL_SIMPLE : NEMA_BL_SRC);
     } else {
-        nema_set_blend_fill(NEMA_BL_SRC);
+        nema_set_blend_fill(antialias ? NEMA_BL_SIMPLE : NEMA_BL_SRC);
     }
 
     nema_enable_aa(false, false, false, false);
+    gpu_aa = 0;
+    gpu_aa_edges = 0;
     nema_tri_cull(NEMA_CULL_NONE);
     gpu_dst_img = dst_img;
     gpu_textured = tex_img != NULL;
@@ -264,7 +270,23 @@ int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear, const float *b
     return 0;
 }
 
-static void omv_gpu_render_triangle(const float *xyz, const float *uv) {
+// Sets the anti-aliased edges in the command list, if they changed.
+static inline void omv_gpu_enable_aa(uint32_t aa) {
+    if (aa != gpu_aa_edges) {
+        gpu_aa_edges = aa;
+        nema_enable_aa(aa & 1, (aa >> 1) & 1, (aa >> 2) & 1, (aa >> 3) & 1);
+    }
+}
+
+void omv_gpu_set_aa(uint32_t aa) {
+    gpu_aa = aa;
+    // Textures are only drawn on triangles, whose third edge is edges 2 and 3.
+    omv_gpu_enable_aa(gpu_textured ? (aa | ((aa & 4) << 1)) : aa);
+}
+
+static void omv_gpu_render_triangle(const float *xyz, const float *uv, uint32_t aa) {
+    // A triangle's third edge is edges 2 and 3.
+    omv_gpu_enable_aa(aa | ((aa & 4) << 1));
     if (gpu_textured) {
         nema_blit_tri_uv(xyz[0], xyz[1], xyz[2], xyz[3], xyz[4], xyz[5], xyz[6], xyz[7], xyz[8],
                          uv[0], uv[1], uv[2], uv[3], uv[4], uv[5]);
@@ -291,7 +313,7 @@ static inline bool omv_gpu_split_shape(const float *p, int n, int stride) {
 
 void omv_gpu_draw_triangle(const float *xyz, const float *uv) {
     if (gpu_split && omv_gpu_split_shape(xyz, 3, 3)) {
-        omv_gpu_split_triangle(xyz, uv, gpu_dst_img, omv_gpu_split_edge, omv_gpu_render_triangle);
+        omv_gpu_split_triangle(xyz, uv, gpu_aa, gpu_dst_img, omv_gpu_split_edge, omv_gpu_render_triangle);
         return;
     }
 
@@ -305,7 +327,7 @@ void omv_gpu_fill_quad(const float *xy, uint32_t color) {
     // A quad with a long edge is drawn as two triangles, split until they're small enough.
     if (gpu_split && omv_gpu_split_shape(xy, 4, 2)) {
         gpu_color = rgba;
-        omv_gpu_split_quad(xy, gpu_dst_img, omv_gpu_split_edge, omv_gpu_render_triangle);
+        omv_gpu_split_quad(xy, gpu_aa, gpu_dst_img, omv_gpu_split_edge, omv_gpu_render_triangle);
         return;
     }
 

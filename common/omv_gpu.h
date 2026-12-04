@@ -54,8 +54,7 @@ int omv_gpu_draw_image(image_t *src_img,
                        float *transform);
 
 // Draws triangles or quads into dst_img, in the order they're given, replacing its pixels
-// (no blending or anti-aliasing, which would show the edges between them). This is how
-// imlib draws 3D (e.g. imlib_draw_surface), from back to front, on boards that set
+// (except anti-aliased edges, see omv_gpu_set_aa). This is how imlib draws 3D (e.g. imlib_draw_surface), from back to front, on boards that set
 // OMV_GPU_3D_ENABLE (their GPU implements these).
 //
 // omv_gpu_begin() starts drawing into dst_img, clearing it to black first if clear is true.
@@ -65,7 +64,7 @@ int omv_gpu_draw_image(image_t *src_img,
 // and returns 0 on success. bounds, if not NULL, is x_min, y_min, x_max, y_max around every
 // corner that will be drawn (in pixels of dst_img), which lets the GPU skip checking each
 // shape for what it can't draw.
-int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear, const float *bounds);
+int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear, bool antialias, const float *bounds);
 int omv_gpu_end(void);
 
 // A triangle: xyz are x, y (in pixels of dst_img) and z (its distance, for perspective
@@ -76,6 +75,11 @@ void omv_gpu_draw_triangle(const float *xyz, const float *uv);
 // with color (0xRRGGBB).
 void omv_gpu_fill_quad(const float *xy, uint32_t color);
 
+// With antialias (omv_gpu_begin), sets the edges of the next shapes that are anti-aliased,
+// blending over what's already drawn (bit i is the edge from corner i to i + 1, none at first).
+// Only silhouette edges should be: anti-aliasing an edge shared by two shapes shows it.
+void omv_gpu_set_aa(uint32_t aa);
+
 // For the GPUs' drivers: a triangle's corner, x, y in pixels of the image drawn into, z (its
 // distance), and u, v in texels.
 typedef struct {
@@ -83,17 +87,18 @@ typedef struct {
 } omv_gpu_vertex_t;
 
 // Whether an edge must be split (only depending on the edge, so that triangles that share it
-// split it the same way), and draws a triangle that doesn't need to be (as omv_gpu_draw_triangle).
+// split it the same way), and draws a triangle that doesn't need to be (as omv_gpu_draw_triangle,
+// with the edges in aa anti-aliased).
 typedef bool (*omv_gpu_split_edge_t) (const omv_gpu_vertex_t *a, const omv_gpu_vertex_t *b);
-typedef void (*omv_gpu_render_t) (const float *xyz, const float *uv);
+typedef void (*omv_gpu_render_t) (const float *xyz, const float *uv, uint32_t aa);
 
 // Draws a triangle (as omv_gpu_draw_triangle) with render, split at the middle of the edges
 // where split_edge is true (with perspective correct z and u, v), a limited number of times.
-// Nothing off dst_img is drawn (or split).
-void omv_gpu_split_triangle(const float *xyz, const float *uv, const image_t *dst_img,
+// The new edges inside it aren't anti-aliased, and nothing off dst_img is drawn (or split).
+void omv_gpu_split_triangle(const float *xyz, const float *uv, uint32_t aa, const image_t *dst_img,
                             omv_gpu_split_edge_t split_edge, omv_gpu_render_t render);
 
 // Draws a quad (as omv_gpu_fill_quad, without its color) as two triangles, split the same way.
-void omv_gpu_split_quad(const float *xy, const image_t *dst_img,
+void omv_gpu_split_quad(const float *xy, uint32_t aa, const image_t *dst_img,
                         omv_gpu_split_edge_t split_edge, omv_gpu_render_t render);
 #endif // __OMV_GPU_H__

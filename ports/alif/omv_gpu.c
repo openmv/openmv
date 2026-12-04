@@ -340,6 +340,9 @@ static d2_renderbuffer *gpu_rbuffer;
 static int gpu_rbuffer_index;
 static int gpu_count;
 static d2_s32 gpu_antialiasing;
+static bool gpu_aa;
+// The anti-aliased edges of the next shapes (omv_gpu_set_aa).
+static uint32_t gpu_aa_edges;
 // Whether everything drawn is in the GPU's coordinates (from omv_gpu_begin's bounds).
 static bool gpu_in_range;
 
@@ -353,10 +356,14 @@ static void omv_gpu_setup(void) {
     OMV_GPU_CHECK_ERROR(err);
 
     // Replace the pixels, without anti-aliasing, which would show the edges between them.
-    OMV_GPU_CHECK_ERROR(d2_setantialiasing(dev, 0));
+    OMV_GPU_CHECK_ERROR(d2_setantialiasing(dev, gpu_aa));
     OMV_GPU_CHECK_ERROR(d2_setalpha(dev, 255));
     OMV_GPU_CHECK_ERROR(d2_setalphamode(dev, d2_am_constant));
-    OMV_GPU_CHECK_ERROR(d2_setblendmode(dev, d2_bm_one, d2_bm_zero));
+    if (gpu_aa) {
+        OMV_GPU_CHECK_ERROR(d2_setblendmode(dev, d2_bm_alpha, d2_bm_one_minus_alpha));
+    } else {
+        OMV_GPU_CHECK_ERROR(d2_setblendmode(dev, d2_bm_one, d2_bm_zero));
+    }
 
     if (gpu_tex_img) {
         image_t *tex = gpu_tex_img;
@@ -387,7 +394,7 @@ static void omv_gpu_flush(void) {
     gpu_rbuffer = gpu_rbuffers[gpu_rbuffer_index];
 }
 
-int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear, const float *bounds) {
+int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear, bool antialias, const float *bounds) {
     // Only RGB565 images are drawn into, from RGB565 or GRAYSCALE textures.
     if ((dst_img->pixfmt != PIXFORMAT_RGB565) ||
         (tex_img && (tex_img->pixfmt != PIXFORMAT_RGB565) && (tex_img->pixfmt != PIXFORMAT_GRAYSCALE)) ||
@@ -398,6 +405,8 @@ int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear, const float *b
 
     gpu_dst_img = dst_img;
     gpu_tex_img = tex_img;
+    gpu_aa = antialias;
+    gpu_aa_edges = 0;
     gpu_in_range = bounds && (bounds[0] > -GPU_MAX_COORD) && (bounds[1] > -GPU_MAX_COORD) &&
                    (bounds[2] < GPU_MAX_COORD) && (bounds[3] < GPU_MAX_COORD);
     gpu_rbuffers[0] = d2_getrenderbuffer(dev, 0);
@@ -414,6 +423,19 @@ int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear, const float *b
     omv_gpu_setup();
     if (clear) {
         OMV_GPU_CHECK_ERROR(d2_clear(dev, 0x000000));
+    }
+
+    // With anti-aliasing, shapes are blended into the image, and the GPU's framebuffer cache
+    // loses blended pixels where shapes drawn one after another overlap, leaving holes, so it's
+    // off until omv_gpu_end. It's turned off with the GPU idle, after the clear (much slower
+    // without it).
+    if (antialias) {
+        if (clear) {
+            omv_gpu_flush();
+            OMV_GPU_CHECK_ERROR(d2_flushframe(dev));
+            omv_gpu_setup();
+        }
+        d1_setregister(d2_level1interface(dev), D1_DAVE2D, D2_CACHECTL, D2C_CACHECTL_ENABLE_TX);
     }
     return 0;
 }
@@ -432,7 +454,8 @@ static inline bool omv_gpu_in_range(float x, float y) {
 
 // Draws a triangle (nothing if check and it's off the GPU's coordinates), textured if there's
 // a texture.
-static OMV_ATTR_ALWAYS_INLINE void omv_gpu_render_triangle_inline(const float *xyz, const float *uv, bool check) {
+static OMV_ATTR_ALWAYS_INLINE void omv_gpu_render_triangle_inline(const float *xyz, const float *uv, uint32_t aa,
+                                                                  bool check) {
     float x0 = xyz[0], y0 = xyz[1], x1 = xyz[3], y1 = xyz[4], x2 = xyz[6], y2 = xyz[7];
     if (check && (!omv_gpu_in_range(x0, y0) || !omv_gpu_in_range(x1, y1) || !omv_gpu_in_range(x2, y2))) {
         return;
@@ -474,16 +497,26 @@ static OMV_ATTR_ALWAYS_INLINE void omv_gpu_render_triangle_inline(const float *x
     // Triangles are drawn clockwise on the screen (y down).
     d2_point px1 = (d2_point) lrintf(x1 * 16.0f), py1 = (d2_point) lrintf(y1 * 16.0f);
     d2_point px2 = (d2_point) lrintf(x2 * 16.0f), py2 = (d2_point) lrintf(y2 * 16.0f);
+    // With anti-aliasing, the edges that aren't anti-aliased are shared (edge i is from corner i
+    // to i + 1). Without it, no edge is: the GPU draws shapes a little larger, so they overlap.
+    d2_u32 shared = 0;
+    if (gpu_aa) {
+        shared = ~aa & 7;
+        if (det <= 0.0f) {
+            // Corners 0, 2, 1: edges 2, 1, 0.
+            shared = ((shared >> 2) & 1) | (shared & 2) | ((shared & 1) << 2);
+        }
+    }
     if (det > 0.0f) {
-        OMV_GPU_CHECK_ERROR(d2_rendertri(dev, px0, py0, px1, py1, px2, py2, 0));
+        OMV_GPU_CHECK_ERROR(d2_rendertri(dev, px0, py0, px1, py1, px2, py2, shared));
     } else {
-        OMV_GPU_CHECK_ERROR(d2_rendertri(dev, px0, py0, px2, py2, px1, py1, 0));
+        OMV_GPU_CHECK_ERROR(d2_rendertri(dev, px0, py0, px2, py2, px1, py1, shared));
     }
     omv_gpu_next();
 }
 
-static void omv_gpu_render_triangle(const float *xyz, const float *uv) {
-    omv_gpu_render_triangle_inline(xyz, uv, true);
+static void omv_gpu_render_triangle(const float *xyz, const float *uv, uint32_t aa) {
+    omv_gpu_render_triangle_inline(xyz, uv, aa, true);
 }
 
 // Whether an edge is split: if it's off the GPU's coordinates and long, or if its texture,
@@ -495,6 +528,10 @@ static inline bool omv_gpu_split_edge(const omv_gpu_vertex_t *a, const omv_gpu_v
         return length > GPU_SPLIT_LENGTH;
     }
     return gpu_tex_img && ((length * fabsf(a->z - b->z)) > (2.0f * GPU_SPLIT_ERROR * (a->z + b->z)));
+}
+
+void omv_gpu_set_aa(uint32_t aa) {
+    gpu_aa_edges = aa;
 }
 
 void omv_gpu_draw_triangle(const float *xyz, const float *uv) {
@@ -515,9 +552,9 @@ void omv_gpu_draw_triangle(const float *xyz, const float *uv) {
     }
 
     if (split) {
-        omv_gpu_split_triangle(xyz, uv, gpu_dst_img, omv_gpu_split_edge, omv_gpu_render_triangle);
+        omv_gpu_split_triangle(xyz, uv, gpu_aa_edges, gpu_dst_img, omv_gpu_split_edge, omv_gpu_render_triangle);
     } else {
-        omv_gpu_render_triangle_inline(xyz, uv, false);
+        omv_gpu_render_triangle_inline(xyz, uv, gpu_aa_edges, false);
     }
 }
 
@@ -527,7 +564,7 @@ void omv_gpu_fill_quad(const float *xy, uint32_t color) {
         // A quad off the GPU's coordinates is drawn as two triangles, split until they fit.
         if (!gpu_in_range && !omv_gpu_in_range(xy[i * 2], xy[(i * 2) + 1])) {
             OMV_GPU_CHECK_ERROR(d2_setcolor(dev, 0, 0xFF000000 | color));
-            omv_gpu_split_quad(xy, gpu_dst_img, omv_gpu_split_edge, omv_gpu_render_triangle);
+            omv_gpu_split_quad(xy, gpu_aa_edges, gpu_dst_img, omv_gpu_split_edge, omv_gpu_render_triangle);
             return;
         }
         p[i * 2] = (d2_point) lrintf(xy[i * 2] * 16.0f);
@@ -536,12 +573,21 @@ void omv_gpu_fill_quad(const float *xy, uint32_t color) {
 
     OMV_GPU_CHECK_ERROR(d2_setcolor(dev, 0, 0xFF000000 | color));
 
-    // Quads are drawn clockwise on the screen (y down).
+    // Quads are drawn clockwise on the screen (y down). With anti-aliasing, the edges that aren't
+    // anti-aliased are shared (see omv_gpu_draw_triangle).
     float cross = ((xy[2] - xy[0]) * (xy[5] - xy[1])) - ((xy[3] - xy[1]) * (xy[4] - xy[0]));
+    d2_u32 shared = 0;
+    if (gpu_aa) {
+        shared = ~gpu_aa_edges & 15;
+        if (cross <= 0.0f) {
+            // Corners 0, 3, 2, 1: edges 3, 2, 1, 0.
+            shared = ((shared >> 3) & 1) | ((shared >> 1) & 2) | ((shared << 1) & 4) | ((shared << 3) & 8);
+        }
+    }
     if (cross > 0.0f) {
-        OMV_GPU_CHECK_ERROR(d2_renderquad(dev, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], 0));
+        OMV_GPU_CHECK_ERROR(d2_renderquad(dev, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], shared));
     } else {
-        OMV_GPU_CHECK_ERROR(d2_renderquad(dev, p[0], p[1], p[6], p[7], p[4], p[5], p[2], p[3], 0));
+        OMV_GPU_CHECK_ERROR(d2_renderquad(dev, p[0], p[1], p[6], p[7], p[4], p[5], p[2], p[3], shared));
     }
     omv_gpu_next();
 }
@@ -553,6 +599,10 @@ int omv_gpu_end(void) {
     // Restore what omv_gpu_draw_image doesn't set.
     OMV_GPU_CHECK_ERROR(d2_setantialiasing(dev, gpu_antialiasing));
     OMV_GPU_CHECK_ERROR(d2_setfillmode(dev, d2_fm_color));
+    if (gpu_aa) {
+        d1_setregister(d2_level1interface(dev), D1_DAVE2D, D2_CACHECTL,
+                       D2C_CACHECTL_ENABLE_FB | D2C_CACHECTL_ENABLE_TX);
+    }
 
     SCB_InvalidateDCache_by_Addr(gpu_dst_img->data, image_size(gpu_dst_img));
     gpu_dst_img = NULL;
