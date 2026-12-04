@@ -60,7 +60,8 @@
 #define VL53L9CX_STATE_TIMEOUT_MS       (100)
 #define VL53L9CX_SNAPSHOT_RETRY         (1)
 #define VL53L9CX_FSYNC_PULSE_US         (100)
-#define VL53L9CX_SNAPSHOT_TIMEOUT_MS    (1000)
+// The sensor is recovered after this long without a frame, or 2 frame periods if longer.
+#define VL53L9CX_SNAPSHOT_TIMEOUT_MS    (200)
 // Writes up to this size are sent from the stack.
 #define VL53L9CX_WRITE_BUF_SIZE         (32)
 
@@ -378,6 +379,18 @@ static uint32_t frame_period_min_us(omv_csi_t *csi) {
 
     uint32_t period_us = ((frame_us + read_us) * (100 + VL53L9CX_PERIOD_MARGIN)) / 100;
     return IM_MAX(period_us, (uint32_t) VL53L9CX_PERIOD_US_MIN);
+}
+
+// The frame period when free running: as fast as the planes read allow, unless a lower frame
+// rate is set.
+static uint32_t frame_period_us(omv_csi_t *csi) {
+    vl53l9cx_state_t *state = csi->priv;
+    uint32_t period_us = frame_period_min_us(csi);
+
+    if (state->framerate) {
+        period_us = IM_MAX(period_us, 1000000 / state->framerate);
+    }
+    return period_us;
 }
 
 // Frames hold the planes, then the DSS indexes, and are captured into the
@@ -762,13 +775,8 @@ static int vl53l9cx_config(omv_csi_t *csi) {
         state->dss_spads[i] = buf[i * 2] | (buf[i * 2 + 1] << 8);
     }
 
-    // The frame period only applies when free running: as fast as the planes read allow,
-    // unless a lower frame rate is set.
-    uint32_t period_us = frame_period_min_us(csi);
-    if (state->framerate) {
-        period_us = IM_MAX(period_us, 1000000 / state->framerate);
-    }
-    if (state->trigger_mode == OMV_CSI_TRIGGER_OFF && vl53l9_set_frame_period(csi, period_us) != 0) {
+    // The frame period only applies when free running.
+    if (state->trigger_mode == OMV_CSI_TRIGGER_OFF && vl53l9_set_frame_period(csi, frame_period_us(csi)) != 0) {
         return -1;
     }
 
@@ -1298,15 +1306,19 @@ static int snapshot(omv_csi_t *csi, image_t *image, uint32_t flags) {
     vl53l9cx_state_t *state = csi->priv;
     size_t reset_retry = 0;
     framebuffer_t *fb = csi->fb;
+    mp_uint_t timeout_ms = IM_MAX((uint32_t) VL53L9CX_SNAPSHOT_TIMEOUT_MS, (2 * frame_period_us(csi)) / 1000);
 
     // The core released the frame of the last snapshot.
     state->frame = NULL;
 
     for (mp_uint_t tick_start = mp_hal_ticks_ms(); ; mp_event_handle_nowait()) {
         // Restart first (if needed) before returning the frame or timing out.
-        if (!state->streaming && start(csi) != 0 &&
-            (recover(csi) != 0 || start(csi) != 0)) {
-            return OMV_CSI_ERROR_IO_ERROR;
+        // The timeout counts from after the start, so start-up isn't counted.
+        if (!state->streaming) {
+            if (start(csi) != 0 && (recover(csi) != 0 || start(csi) != 0)) {
+                return OMV_CSI_ERROR_IO_ERROR;
+            }
+            tick_start = mp_hal_ticks_ms();
         }
 
         if (!voi3c_active()) {
@@ -1336,7 +1348,7 @@ static int snapshot(omv_csi_t *csi, image_t *image, uint32_t flags) {
         }
 
         // Recover the sensor on timeout, up to VL53L9CX_SNAPSHOT_RETRY times.
-        if ((mp_hal_ticks_ms() - tick_start) > VL53L9CX_SNAPSHOT_TIMEOUT_MS) {
+        if ((mp_hal_ticks_ms() - tick_start) > timeout_ms) {
             if (recover(csi) != 0) {
                 return OMV_CSI_ERROR_IO_ERROR;
             }
@@ -1344,8 +1356,6 @@ static int snapshot(omv_csi_t *csi, image_t *image, uint32_t flags) {
             if (reset_retry++ == VL53L9CX_SNAPSHOT_RETRY) {
                 return OMV_CSI_ERROR_CAPTURE_TIMEOUT;
             }
-
-            tick_start = mp_hal_ticks_ms();
         }
     }
 
