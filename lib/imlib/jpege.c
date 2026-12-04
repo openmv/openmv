@@ -323,7 +323,8 @@ void jpeg_get_mcu(image_t *src, int x_offset, int y_offset, int dx, int dy,
     }
 }
 
-#if (OMV_JPEG_CODEC_ENABLE == 0)
+// Software JPEG encoder, unless the port provides a hardware video encoder.
+#if (OMV_JPEG_CODEC_ENABLE == 0) && !(defined(OMV_VENC_CODEC_ENABLE) && (OMV_VENC_CODEC_ENABLE == 1))
 
 // Software JPEG implementation.
 #define FIX_0_382683433    ((int32_t) 98)
@@ -1289,7 +1290,7 @@ overflow:
     return -1;
 }
 
-#endif // (OMV_JPEG_CODEC_ENABLE == 0)
+#endif // (OMV_JPEG_CODEC_ENABLE == 0) && !OMV_VENC_CODEC_ENABLE
 
 bool jpeg_is_valid(image_t *img) {
     uint8_t *p = img->data, *p_end = img->data + img->size;
