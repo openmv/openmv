@@ -1884,7 +1884,10 @@ static float *py_image_get_grid(mp_obj_t arg, size_t c, size_t *h, size_t *w) {
 }
 
 static mp_obj_t py_image_draw_surface(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
-    enum { ARG_points, ARG_uv, ARG_texture, ARG_view, ARG_focal, ARG_invalid, ARG_max_jump, ARG_cull, ARG_clear };
+    enum {
+        ARG_points, ARG_uv, ARG_texture, ARG_view, ARG_focal, ARG_invalid, ARG_max_jump, ARG_cull, ARG_clear,
+        ARG_antialias
+    };
     static const mp_arg_t allowed_args[] = {
         { MP_QSTR_points,   MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL} },
         { MP_QSTR_uv,       MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL} },
@@ -1895,6 +1898,7 @@ static mp_obj_t py_image_draw_surface(size_t n_args, const mp_obj_t *pos_args, m
         { MP_QSTR_max_jump, MP_ARG_KW_ONLY | MP_ARG_OBJ,  {.u_rom_obj = MP_ROM_NONE} },
         { MP_QSTR_cull,     MP_ARG_KW_ONLY | MP_ARG_BOOL, {.u_bool = false} },
         { MP_QSTR_clear,    MP_ARG_KW_ONLY | MP_ARG_BOOL, {.u_bool = false} },
+        { MP_QSTR_antialias, MP_ARG_KW_ONLY | MP_ARG_BOOL, {.u_bool = false} },
     };
 
     image_t *image = py_helper_arg_to_image(pos_args[0], ARG_IMAGE_MUTABLE);
@@ -1933,7 +1937,7 @@ static mp_obj_t py_image_draw_surface(size_t n_args, const mp_obj_t *pos_args, m
 
     py_image_check_3d(imlib_draw_surface(image, texture, points, uv, w, h, (float *) view->array, focal,
                                          (args[ARG_invalid].u_obj == mp_const_none) ? NULL : &invalid, max_jump,
-                                         args[ARG_cull].u_bool, args[ARG_clear].u_bool));
+                                         args[ARG_cull].u_bool, args[ARG_clear].u_bool, args[ARG_antialias].u_bool));
 
     return pos_args[0];
 }
@@ -1957,7 +1961,7 @@ static float *py_image_get_floats(mp_obj_t arg, size_t ndim, size_t last, size_t
 }
 
 static mp_obj_t py_image_draw_voxels(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
-    enum { ARG_centers, ARG_size, ARG_view, ARG_focal, ARG_values, ARG_color_palette, ARG_clear };
+    enum { ARG_centers, ARG_size, ARG_view, ARG_focal, ARG_values, ARG_color_palette, ARG_clear, ARG_antialias };
     static const mp_arg_t allowed_args[] = {
         { MP_QSTR_centers,       MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL} },
         { MP_QSTR_size,          MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL} },
@@ -1966,6 +1970,7 @@ static mp_obj_t py_image_draw_voxels(size_t n_args, const mp_obj_t *pos_args, mp
         { MP_QSTR_values,        MP_ARG_KW_ONLY | MP_ARG_OBJ,  {.u_rom_obj = MP_ROM_NONE} },
         { MP_QSTR_color_palette, MP_ARG_KW_ONLY | MP_ARG_OBJ,  {.u_rom_obj = MP_ROM_NONE} },
         { MP_QSTR_clear,         MP_ARG_KW_ONLY | MP_ARG_BOOL, {.u_bool = false} },
+        { MP_QSTR_antialias,     MP_ARG_KW_ONLY | MP_ARG_BOOL, {.u_bool = false} },
     };
 
     image_t *image = py_helper_arg_to_image(pos_args[0], ARG_IMAGE_MUTABLE);
@@ -1998,7 +2003,7 @@ static mp_obj_t py_image_draw_voxels(size_t n_args, const mp_obj_t *pos_args, mp
                   (image->w * 0.866f) : mp_obj_get_float(args[ARG_focal].u_obj);
 
     py_image_check_3d(imlib_draw_voxels(image, centers, n, mp_obj_get_float(args[ARG_size].u_obj), view, focal,
-                                        values, palette, args[ARG_clear].u_bool));
+                                        values, palette, args[ARG_clear].u_bool, args[ARG_antialias].u_bool));
 
     return pos_args[0];
 }
