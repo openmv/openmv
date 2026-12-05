@@ -36,6 +36,12 @@
 #include "simd.h"
 #include "unittest.h"
 
+// Random vectors per debayer and software ISP operation test.
+#define SIMD_ITERATIONS (4096)
+#define SIMD_GUARD      (0xA5)
+
+static uint32_t simd_seed;
+
 // Test vdup - duplicate scalar to all lanes
 // Note: ARM MVE intrinsics require constant lane indices, so we can't use loops
 static mp_obj_t test_simd_vdup(void) {
@@ -2099,6 +2105,319 @@ static mp_obj_t test_simd_misc(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(test_simd_misc_obj, test_simd_misc);
 
+// The tests of the debayer and software ISP operations compare every lane against a scalar model of the
+// operation over random vectors, which mix edge values with random values.
+static uint32_t simd_rand(void) {
+    simd_seed = (simd_seed * 1103515245) + 12345;
+    return simd_seed >> 8;
+}
+
+static uint8_t simd_rand_u8(void) {
+    static const uint8_t edges[] = { 0, 1, 2, 127, 128, 129, 254, 255 };
+    uint32_t r = simd_rand();
+    return (r & 1) ? edges[(r >> 1) % OMV_ARRAY_SIZE(edges)] : (r >> 4);
+}
+
+static int16_t simd_rand_s16(void) {
+    static const int16_t edges[] = {
+        -32768, -32767, -16384, -256, -255, -1, 0, 1, 255, 256, 16383, 16384, 32766, 32767
+    };
+    uint32_t r = simd_rand();
+    return (r & 1) ? edges[(r >> 1) % OMV_ARRAY_SIZE(edges)] : (int16_t) (r >> 4);
+}
+
+static int simd_sat16(int64_t v) {
+    return (v < -32768) ? -32768 : ((v > 32767) ? 32767 : v);
+}
+
+// The saturating rounding doubling multiplies, as Arm defines them.
+static int simd_ref_qrdmulh(int a, int b) {
+    return simd_sat16(((2 * (int64_t) a * b) + 0x8000) >> 16);
+}
+
+static int simd_ref_qrdmlah(int acc, int a, int b) {
+    return simd_sat16((((int64_t) acc << 16) + (2 * (int64_t) a * b) + 0x8000) >> 16);
+}
+
+static int simd_ref_qshlu(int v, int n) {
+    return (v < 0) ? 0 : (((v << n) > 0xFFFF) ? 0xFFFF : (v << n));
+}
+
+static bool simd_check(const char *name, int i, int lane, int got, int exp) {
+    if (got != exp) {
+        mp_printf(&mp_plat_print, "%s: iteration %d lane %d: got %d expected %d\n", name, i, lane, got, exp);
+        return false;
+    }
+    return true;
+}
+
+// Test the 8-bit operations of the debayer and the ISP stats.
+static mp_obj_t test_simd_u8_ops(void) {
+    uint8_t a[UINT8_VECTOR_SIZE] __attribute__((aligned(16)));
+    uint8_t b[UINT8_VECTOR_SIZE] __attribute__((aligned(16)));
+    uint8_t out[6][UINT8_VECTOR_SIZE] __attribute__((aligned(16)));
+    simd_seed = 1;
+
+    for (int i = 0; i < SIMD_ITERATIONS; i++) {
+        for (int l = 0; l < UINT8_VECTOR_SIZE; l++) {
+            a[l] = simd_rand_u8();
+            b[l] = simd_rand_u8();
+        }
+
+        uint8_t x = simd_rand_u8();
+        uint32_t acc = simd_rand() << 8;
+        v128_t va = vldr_u8(a);
+        v128_t vb = vldr_u8(b);
+        vstr_u8(out[0], vrhadd_u8(va, vb));
+        vstr_u8(out[1], vqsub_u8(va, vb));
+        vstr_u8(out[2], vmin_u8(va, vb));
+        vstr_u8(out[3], vmax_u8(va, vb));
+        vstr_u8(out[4], vcmp_lt_n_u8(va, x));
+        vstr_u8(out[5], vcmp_ge_n_u8(va, x));
+        uint32_t sum = vaddva_u8(va, acc);
+        uint32_t exp_sum = acc;
+
+        for (int l = 0; l < UINT8_VECTOR_SIZE; l++) {
+            exp_sum += a[l];
+
+            if (!simd_check("vrhadd_u8", i, l, out[0][l], (a[l] + b[l] + 1) >> 1) ||
+                !simd_check("vqsub_u8", i, l, out[1][l], IM_MAX(a[l] - b[l], 0)) ||
+                !simd_check("vmin_u8", i, l, out[2][l], IM_MIN(a[l], b[l])) ||
+                !simd_check("vmax_u8", i, l, out[3][l], IM_MAX(a[l], b[l])) ||
+                !simd_check("vcmp_lt_n_u8", i, l, out[4][l], (a[l] < x) ? 0xFF : 0) ||
+                !simd_check("vcmp_ge_n_u8", i, l, out[5][l], (a[l] >= x) ? 0xFF : 0)) {
+                return mp_const_false;
+            }
+        }
+
+        if (!simd_check("vaddva_u8", i, 0, sum, exp_sum)) {
+            return mp_const_false;
+        }
+    }
+
+    return mp_const_true;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(test_simd_u8_ops_obj, test_simd_u8_ops);
+
+// Test the saturating 16-bit operations of the ISP.
+static mp_obj_t test_simd_s16_ops(void) {
+    int16_t a[INT16_VECTOR_SIZE] __attribute__((aligned(16)));
+    int16_t b[INT16_VECTOR_SIZE] __attribute__((aligned(16)));
+    int16_t c[INT16_VECTOR_SIZE] __attribute__((aligned(16)));
+    uint16_t out[7][INT16_VECTOR_SIZE] __attribute__((aligned(16)));
+    simd_seed = 2;
+
+    for (int i = 0; i < SIMD_ITERATIONS; i++) {
+        for (int l = 0; l < INT16_VECTOR_SIZE; l++) {
+            a[l] = simd_rand_s16();
+            b[l] = simd_rand_s16();
+            c[l] = simd_rand_s16();
+        }
+
+        int16_t x = simd_rand_s16();
+        v128_t va = vldr_u16((uint16_t *) a);
+        v128_t vb = vldr_u16((uint16_t *) b);
+        v128_t vc = vldr_u16((uint16_t *) c);
+        vstr_u16(out[0], vqrdmulh_s16(va, vb));
+        vstr_u16(out[1], vqrdmulh_n_s16(va, x));
+        vstr_u16(out[2], vqrdmlah_n_s16(vc, va, x));
+        vstr_u16(out[3], vqshlu_n_s16(va, 1));
+        vstr_u16(out[4], vqshlu_n_s16(va, 5));
+        vstr_u16(out[5], vqshlu_n_s16(va, 8));
+        vstr_u16(out[6], vqshlu_n_s16(va, 15));
+
+        for (int l = 0; l < INT16_VECTOR_SIZE; l++) {
+            if (!simd_check("vqrdmulh_s16", i, l, (int16_t) out[0][l], simd_ref_qrdmulh(a[l], b[l])) ||
+                !simd_check("vqrdmulh_n_s16", i, l, (int16_t) out[1][l], simd_ref_qrdmulh(a[l], x)) ||
+                !simd_check("vqrdmlah_n_s16", i, l, (int16_t) out[2][l], simd_ref_qrdmlah(c[l], a[l], x)) ||
+                !simd_check("vqshlu_n_s16 1", i, l, out[3][l], simd_ref_qshlu(a[l], 1)) ||
+                !simd_check("vqshlu_n_s16 5", i, l, out[4][l], simd_ref_qshlu(a[l], 5)) ||
+                !simd_check("vqshlu_n_s16 8", i, l, out[5][l], simd_ref_qshlu(a[l], 8)) ||
+                !simd_check("vqshlu_n_s16 15", i, l, out[6][l], simd_ref_qshlu(a[l], 15))) {
+                return mp_const_false;
+            }
+        }
+    }
+
+    return mp_const_true;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(test_simd_s16_ops_obj, test_simd_s16_ops);
+
+// Test the widening loads, the gathers from tables and the narrowing store, at every byte alignment.
+static mp_obj_t test_simd_widen_narrow(void) {
+    static int16_t table16[256];
+    static uint8_t table8[256];
+    uint8_t buf[UINT16_VECTOR_SIZE + 8] __attribute__((aligned(16)));
+    uint16_t offsets[UINT16_VECTOR_SIZE] __attribute__((aligned(16)));
+    uint16_t out[3][UINT16_VECTOR_SIZE] __attribute__((aligned(16)));
+    simd_seed = 3;
+
+    for (int i = 0; i < 256; i++) {
+        table16[i] = simd_rand_s16();
+        table8[i] = simd_rand_u8();
+    }
+
+    for (int i = 0; i < SIMD_ITERATIONS; i++) {
+        int align = i % 4;
+
+        for (int l = 0; l < (int) sizeof(buf); l++) {
+            buf[l] = simd_rand_u8();
+        }
+
+        for (int l = 0; l < UINT16_VECTOR_SIZE; l++) {
+            offsets[l] = simd_rand_u8();
+        }
+
+        v128_t vo = vldr_u16(offsets);
+        vstr_u16(out[0], vldr_u8_widen_u16(buf + align));
+        vstr_u16(out[1], vldr_s16_gather(table16, vo));
+        vstr_u16(out[2], vldr_u8_widen_u16_gather(table8, vo));
+
+        for (int l = 0; l < UINT16_VECTOR_SIZE; l++) {
+            if (!simd_check("vldr_u8_widen_u16", i, l, out[0][l], buf[align + l]) ||
+                !simd_check("vldr_s16_gather", i, l, (int16_t) out[1][l], table16[offsets[l]]) ||
+                !simd_check("vldr_u8_widen_u16_gather", i, l, out[2][l], table8[offsets[l]])) {
+                return mp_const_false;
+            }
+        }
+
+        // Stores the low byte of each lane, without writing past the lanes.
+        uint16_t v[UINT16_VECTOR_SIZE] __attribute__((aligned(16)));
+        for (int l = 0; l < UINT16_VECTOR_SIZE; l++) {
+            v[l] = simd_rand();
+        }
+
+        memset(buf, SIMD_GUARD, sizeof(buf));
+        vstr_u16_narrow_u8(buf + align, vldr_u16(v));
+
+        for (int l = 0; l < (int) sizeof(buf); l++) {
+            bool lane = (l >= align) && (l < (align + UINT16_VECTOR_SIZE));
+            int exp = lane ? (v[l - align] & 0xFF) : SIMD_GUARD;
+            if (!simd_check("vstr_u16_narrow_u8", i, l, buf[l], exp)) {
+                return mp_const_false;
+            }
+        }
+    }
+
+    return mp_const_true;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(test_simd_widen_narrow_obj, test_simd_widen_narrow);
+
+// Test that vld2_u8() and vst2_u8() deinterleave and interleave every lane.
+static mp_obj_t test_simd_vld2_vst2_u8(void) {
+    uint8_t buf[(UINT8_VECTOR_SIZE * 2) + 4] __attribute__((aligned(16)));
+    uint8_t out[2][UINT8_VECTOR_SIZE] __attribute__((aligned(16)));
+    simd_seed = 4;
+
+    for (int i = 0; i < SIMD_ITERATIONS; i++) {
+        for (int l = 0; l < (int) sizeof(buf); l++) {
+            buf[l] = simd_rand_u8();
+        }
+
+        v2x_rows_t rows = vld2_u8(buf);
+        vstr_u8(out[0], rows.r0);
+        vstr_u8(out[1], rows.r1);
+
+        for (int l = 0; l < UINT8_VECTOR_SIZE; l++) {
+            if (!simd_check("vld2_u8 r0", i, l, out[0][l], buf[l * 2]) ||
+                !simd_check("vld2_u8 r1", i, l, out[1][l], buf[(l * 2) + 1])) {
+                return mp_const_false;
+            }
+        }
+
+        memset(buf, SIMD_GUARD, sizeof(buf));
+        vst2_u8(buf, rows);
+
+        for (int l = 0; l < (int) sizeof(buf); l++) {
+            int exp = (l < (UINT8_VECTOR_SIZE * 2)) ? out[l & 1][l / 2] : SIMD_GUARD;
+            if (!simd_check("vst2_u8", i, l, buf[l], exp)) {
+                return mp_const_false;
+            }
+        }
+    }
+
+    return mp_const_true;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(test_simd_vld2_vst2_u8_obj, test_simd_vld2_vst2_u8);
+
+// Test the CB and CR conversions of 8-bit pixels, whose low byte of each 16-bit lane is the result.
+static mp_obj_t test_simd_rgb_cbcr(void) {
+    uint16_t r[UINT16_VECTOR_SIZE] __attribute__((aligned(16)));
+    uint16_t g[UINT16_VECTOR_SIZE] __attribute__((aligned(16)));
+    uint16_t b[UINT16_VECTOR_SIZE] __attribute__((aligned(16)));
+    uint16_t out[2][UINT16_VECTOR_SIZE] __attribute__((aligned(16)));
+    simd_seed = 6;
+
+    for (int i = 0; i < SIMD_ITERATIONS; i++) {
+        for (int l = 0; l < UINT16_VECTOR_SIZE; l++) {
+            r[l] = simd_rand_u8();
+            g[l] = simd_rand_u8();
+            b[l] = simd_rand_u8();
+        }
+
+        vrgb_pixels_t pixels = { vldr_u16(r), vldr_u16(g), vldr_u16(b) };
+        vstr_u16(out[0], vrgb_pixels_to_cb(pixels));
+        vstr_u16(out[1], vrgb_pixels_to_cr(pixels));
+
+        for (int l = 0; l < UINT16_VECTOR_SIZE; l++) {
+            int cb = ((b[l] * 64) - ((r[l] * 21) + (g[l] * 43))) >> 7;
+            int cr = ((r[l] * 64) - ((g[l] * 54) + (b[l] * 10))) >> 7;
+            if (!simd_check("vrgb_pixels_to_cb", i, l, out[0][l] & 0xFF, cb & 0xFF) ||
+                !simd_check("vrgb_pixels_to_cr", i, l, out[1][l] & 0xFF, cr & 0xFF)) {
+                return mp_const_false;
+            }
+        }
+    }
+
+    return mp_const_true;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(test_simd_rgb_cbcr_obj, test_simd_rgb_cbcr);
+
+// Test vrgb_pixels_store_binary() at every bit offset and pixel count, including the stores that cross words.
+static mp_obj_t test_simd_store_binary(void) {
+    uint16_t px[UINT16_VECTOR_SIZE] __attribute__((aligned(16)));
+    uint32_t words[4];
+    simd_seed = 5;
+
+    for (int i = 0; i < SIMD_ITERATIONS / 8; i++) {
+        uint32_t bits = simd_rand();
+
+        // The test runs for seconds, so the events, which include USB on some ports, are handled.
+        mp_event_handle_nowait();
+
+        // White pixels are set, black pixels are clear.
+        for (int l = 0; l < UINT16_VECTOR_SIZE; l++) {
+            px[l] = ((bits >> l) & 1) ? 255 : 0;
+        }
+
+        v128_t v = vldr_u16(px);
+        vrgb_pixels_t pixels = { v, v, v };
+
+        for (int x = 0; x < 64; x++) {
+            for (int n = 1; n <= UINT16_VECTOR_SIZE; n++) {
+                uint32_t fill = simd_rand() ^ (simd_rand() << 16);
+                for (int w = 0; w < 4; w++) {
+                    words[w] = fill;
+                }
+
+                vrgb_pixels_store_binary(words, x, pixels, vpredicate_16(n));
+
+                for (int b = 0; b < 128; b++) {
+                    int got = (words[b / 32] >> (b % 32)) & 1;
+                    int exp = (b >= x && b < (x + n)) ? ((bits >> (b - x)) & 1) : ((fill >> (b % 32)) & 1);
+                    if (!simd_check("vrgb_pixels_store_binary", i, b, got, exp)) {
+                        mp_printf(&mp_plat_print, "offset %d count %d\n", x, n);
+                        return mp_const_false;
+                    }
+                }
+            }
+        }
+    }
+
+    return mp_const_true;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(test_simd_store_binary_obj, test_simd_store_binary);
+
 // Module definition
 static const mp_rom_map_elem_t unittest_simd_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_unittest_simd) },
@@ -2134,6 +2453,12 @@ static const mp_rom_map_elem_t unittest_simd_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_test_simd_vld2_vst2_len), MP_ROM_PTR(&test_simd_vld2_vst2_len_obj) },
     { MP_ROM_QSTR(MP_QSTR_test_simd_rgb_store), MP_ROM_PTR(&test_simd_rgb_store_obj) },
     { MP_ROM_QSTR(MP_QSTR_test_simd_misc), MP_ROM_PTR(&test_simd_misc_obj) },
+    { MP_ROM_QSTR(MP_QSTR_test_simd_u8_ops), MP_ROM_PTR(&test_simd_u8_ops_obj) },
+    { MP_ROM_QSTR(MP_QSTR_test_simd_s16_ops), MP_ROM_PTR(&test_simd_s16_ops_obj) },
+    { MP_ROM_QSTR(MP_QSTR_test_simd_widen_narrow), MP_ROM_PTR(&test_simd_widen_narrow_obj) },
+    { MP_ROM_QSTR(MP_QSTR_test_simd_vld2_vst2_u8), MP_ROM_PTR(&test_simd_vld2_vst2_u8_obj) },
+    { MP_ROM_QSTR(MP_QSTR_test_simd_rgb_cbcr), MP_ROM_PTR(&test_simd_rgb_cbcr_obj) },
+    { MP_ROM_QSTR(MP_QSTR_test_simd_store_binary), MP_ROM_PTR(&test_simd_store_binary_obj) },
 };
 
 static MP_DEFINE_CONST_DICT(unittest_simd_module_globals, unittest_simd_module_globals_table);

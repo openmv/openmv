@@ -607,6 +607,14 @@ static int reset(omv_csi_t *csi) {
     for (int i = 0; default_regs[i][0] && ret == 0; i++) {
         ret |= omv_i2c_write_reg(csi->i2c, csi->slv_addr, default_regs[i][0], 2, default_regs[i][1], 1);
     }
+
+    #ifdef OMV_PAG7936_AE_TARGET
+    // The AE target is the mean raw pixel in 8-bit counts (0x41 by default), which boards can lower to suit
+    // their gamma curve.
+    if (ret == 0) {
+        ret = omv_i2c_write_reg(csi->i2c, csi->slv_addr, AE_YTAR8BIT, 2, OMV_PAG7936_AE_TARGET, 1);
+    }
+    #endif
     return ret;
 }
 

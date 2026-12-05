@@ -365,6 +365,17 @@ static inline v128_t vhadd_s16(v128_t v0, v128_t v1) {
     #endif
 }
 
+static inline v128_t vrhadd_u8(v128_t v0, v128_t v1) {
+    #if (__ARM_ARCH >= 8)
+    return (v128_t) vrhaddq_u8(v0.u8, v1.u8);
+    #else
+    // (a | b) - ((a ^ b) >> 1) is the rounded average and never borrows across lanes.
+    return (v128_t) {
+        .u32 = (v0.u32 | v1.u32) - (((v0.u32 ^ v1.u32) >> 1) & 0x7F7F7F7F)
+    };
+    #endif
+}
+
 static inline v128_t vuxtb16(v128_t v0) {
     #if (__ARM_ARCH >= 8)
     return (v128_t) vmovlbq(v0.u8);
@@ -726,7 +737,7 @@ static inline v128_t vset_s64(v128_t v0, uint32_t n, int64_t x) {
 #else
 static inline v128_t vdup_u8(uint8_t x) {
     return (v128_t) {
-        .u32 = { x * 0x01010101 }
+        .u32 = { x * 0x01010101U }
     };
 }
 #endif
@@ -737,7 +748,7 @@ static inline v128_t vdup_u8(uint8_t x) {
 #else
 static inline v128_t vdup_s8(int8_t x) {
     return (v128_t) {
-        .s32 = { (x & 0xFF) * 0x01010101 }
+        .u32 = { (uint8_t) x * 0x01010101U }
     };
 }
 #endif
@@ -748,7 +759,7 @@ static inline v128_t vdup_s8(int8_t x) {
 #else
 static inline v128_t vdup_u16(uint16_t x) {
     return (v128_t) {
-        .u32 = { x * 0x00010001 }
+        .u32 = { x * 0x00010001U }
     };
 }
 #endif
@@ -759,7 +770,7 @@ static inline v128_t vdup_u16(uint16_t x) {
 #else
 static inline v128_t vdup_s16(int16_t x) {
     return (v128_t) {
-        .s32 = { (x & 0xFFFF) * 0x00010001 }
+        .u32 = { (uint16_t) x * 0x00010001U }
     };
 }
 #endif
@@ -956,6 +967,23 @@ static inline v128_t vsub_s16(v128_t v0, v128_t v1) {
     #endif
 }
 
+static inline v128_t vqsub_u8(v128_t v0, v128_t v1) {
+    #if (__ARM_ARCH >= 8)
+    return (v128_t) vqsubq_u8(v0.u8, v1.u8);
+    #elif (__ARM_ARCH >= 7)
+    return (v128_t) {
+        .u32 = { __UQSUB8(v0.u32[0], v1.u32[0]) }
+    };
+    #else
+    v128_t r;
+    r.u8[0] = (v0.u8[0] > v1.u8[0]) ? (v0.u8[0] - v1.u8[0]) : 0;
+    r.u8[1] = (v0.u8[1] > v1.u8[1]) ? (v0.u8[1] - v1.u8[1]) : 0;
+    r.u8[2] = (v0.u8[2] > v1.u8[2]) ? (v0.u8[2] - v1.u8[2]) : 0;
+    r.u8[3] = (v0.u8[3] > v1.u8[3]) ? (v0.u8[3] - v1.u8[3]) : 0;
+    return r;
+    #endif
+}
+
 // Saturates signed 16-bit lanes to the unsigned range [0, (1 << n) - 1].
 #if (__ARM_ARCH >= 8)
 #define vusat_s16(v0, n) \
@@ -1134,6 +1162,18 @@ static inline v128_t vlsr_u32(v128_t v0, uint32_t n) {
     return (v128_t) {
         .u32 = v0.u32 >> n
     };
+}
+#endif
+
+// Shifts left saturating each signed lane to an unsigned lane.
+#if (__ARM_ARCH >= 8)
+#define vqshlu_n_s16(v0, n) ((v128_t) vqshluq_n_s16(v0.s16, n))
+#else
+static inline v128_t vqshlu_n_s16(v128_t v0, uint32_t n) {
+    v128_t r;
+    r.u16[0] = __USAT(v0.s16[0] * (1 << n), 16);
+    r.u16[1] = __USAT(v0.s16[1] * (1 << n), 16);
+    return r;
 }
 #endif
 
@@ -1468,6 +1508,62 @@ static inline v128_t vmla_n_s32(v128_t v0, int32_t x, v128_t v2) {
     #endif
 }
 
+// Returns sat((2 * v0 * v1 + 0x8000) >> 16).
+static inline v128_t vqrdmulh_s16(v128_t v0, v128_t v1) {
+    #if (__ARM_ARCH >= 8)
+    return (v128_t) vqrdmulhq_s16(v0.s16, v1.s16);
+    #elif (__ARM_ARCH >= 7)
+    // The results are in the top halves of sat(0x8000 + sat(2 * v0 * v1)).
+    uint32_t r0 = __QDADD(0x8000, __SMULBB(v0.u32[0], v1.u32[0]));
+    uint32_t r1 = __QDADD(0x8000, __SMULTT(v0.u32[0], v1.u32[0]));
+    return (v128_t) {
+        .u32 = { __PKHTB(r1, r0, 16) }
+    };
+    #else
+    v128_t r;
+    r.s16[0] = __SSAT(((v0.s16[0] * v1.s16[0]) + 0x4000) >> 15, 16);
+    r.s16[1] = __SSAT(((v0.s16[1] * v1.s16[1]) + 0x4000) >> 15, 16);
+    return r;
+    #endif
+}
+
+// Returns sat((2 * v0 * x + 0x8000) >> 16).
+static inline v128_t vqrdmulh_n_s16(v128_t v0, int16_t x) {
+    #if (__ARM_ARCH >= 8)
+    return (v128_t) vqrdmulhq_n_s16(v0.s16, x);
+    #elif (__ARM_ARCH >= 7)
+    uint32_t r0 = __QDADD(0x8000, __SMULBB(v0.u32[0], x));
+    uint32_t r1 = __QDADD(0x8000, __SMULTB(v0.u32[0], x));
+    return (v128_t) {
+        .u32 = { __PKHTB(r1, r0, 16) }
+    };
+    #else
+    v128_t r;
+    r.s16[0] = __SSAT(((v0.s16[0] * x) + 0x4000) >> 15, 16);
+    r.s16[1] = __SSAT(((v0.s16[1] * x) + 0x4000) >> 15, 16);
+    return r;
+    #endif
+}
+
+// Returns sat(v0 + ((2 * v1 * x + 0x8000) >> 16)).
+static inline v128_t vqrdmlah_n_s16(v128_t v0, v128_t v1, int16_t x) {
+    #if (__ARM_ARCH >= 8)
+    return (v128_t) vqrdmlahq_n_s16(v0.s16, v1.s16, x);
+    #elif (__ARM_ARCH >= 7)
+    // The products are rounded in 32 bits, which can't overflow, before the saturating add.
+    int32_t r0 = __SSAT(((int16_t) v0.u32[0]) + (((int32_t) __SMLABB(v1.u32[0], x, 0x4000)) >> 15), 16);
+    int32_t r1 = __SSAT((v0.s32[0] >> 16) + (((int32_t) __SMLATB(v1.u32[0], x, 0x4000)) >> 15), 16);
+    return (v128_t) {
+        .u32 = { __PKHBT(r0, r1, 16) }
+    };
+    #else
+    v128_t r;
+    r.s16[0] = __SSAT(v0.s16[0] + (((v1.s16[0] * x) + 0x4000) >> 15), 16);
+    r.s16[1] = __SSAT(v0.s16[1] + (((v1.s16[1] * x) + 0x4000) >> 15), 16);
+    return r;
+    #endif
+}
+
 static inline uint32_t vmladav_u16(v128_t v0, v128_t v1) {
     #if (__ARM_ARCH >= 8)
     return vmladavq_u16(v0.u16, v1.u16);
@@ -1596,6 +1692,16 @@ static inline int32_t vmladava_s16(v128_t v0, v128_t v1, int32_t acc) {
     #endif
 }
 
+static inline uint32_t vaddva_u8(v128_t v0, uint32_t acc) {
+    #if (__ARM_ARCH >= 8)
+    return vaddvaq_u8(acc, v0.u8);
+    #elif (__ARM_ARCH >= 7)
+    return __USADA8(v0.u32[0], 0, acc);
+    #else
+    return acc + v0.u8[0] + v0.u8[1] + v0.u8[2] + v0.u8[3];
+    #endif
+}
+
 static inline int32_t vaddva_s16(v128_t v0, int32_t acc) {
     #if (__ARM_ARCH >= 8)
     return vaddvaq_s16(acc, v0.s16);
@@ -1632,6 +1738,25 @@ static inline float vminv_f32_pred(v128_t v, float min, v128_predicate_t pred) {
     #endif
 }
 
+static inline v128_t vmin_u8(v128_t v0, v128_t v1) {
+    #if (__ARM_ARCH >= 8)
+    return (v128_t) vminq_u8(v0.u8, v1.u8);
+    #elif (__ARM_ARCH >= 7)
+    uint32_t t = __USUB8(v0.u32[0], v1.u32[0]);
+    (void) t;
+    return (v128_t) {
+        .u32 = { __SEL(v1.u32[0], v0.u32[0]) }
+    };
+    #else
+    v128_t r;
+    r.u8[0] = (v0.u8[0] < v1.u8[0]) ? v0.u8[0] : v1.u8[0];
+    r.u8[1] = (v0.u8[1] < v1.u8[1]) ? v0.u8[1] : v1.u8[1];
+    r.u8[2] = (v0.u8[2] < v1.u8[2]) ? v0.u8[2] : v1.u8[2];
+    r.u8[3] = (v0.u8[3] < v1.u8[3]) ? v0.u8[3] : v1.u8[3];
+    return r;
+    #endif
+}
+
 static inline v128_t vmin_u16(v128_t v0, v128_t v1) {
     #if (__ARM_ARCH >= 8)
     return (v128_t) vminq_u16(v0.u16, v1.u16);
@@ -1643,6 +1768,25 @@ static inline v128_t vmin_u16(v128_t v0, v128_t v1) {
     #endif
 }
 
+static inline v128_t vmax_u8(v128_t v0, v128_t v1) {
+    #if (__ARM_ARCH >= 8)
+    return (v128_t) vmaxq_u8(v0.u8, v1.u8);
+    #elif (__ARM_ARCH >= 7)
+    uint32_t t = __USUB8(v0.u32[0], v1.u32[0]);
+    (void) t;
+    return (v128_t) {
+        .u32 = { __SEL(v0.u32[0], v1.u32[0]) }
+    };
+    #else
+    v128_t r;
+    r.u8[0] = (v0.u8[0] > v1.u8[0]) ? v0.u8[0] : v1.u8[0];
+    r.u8[1] = (v0.u8[1] > v1.u8[1]) ? v0.u8[1] : v1.u8[1];
+    r.u8[2] = (v0.u8[2] > v1.u8[2]) ? v0.u8[2] : v1.u8[2];
+    r.u8[3] = (v0.u8[3] > v1.u8[3]) ? v0.u8[3] : v1.u8[3];
+    return r;
+    #endif
+}
+
 static inline v128_t vmax_u16(v128_t v0, v128_t v1) {
     #if (__ARM_ARCH >= 8)
     return (v128_t) vmaxq_u16(v0.u16, v1.u16);
@@ -1650,6 +1794,40 @@ static inline v128_t vmax_u16(v128_t v0, v128_t v1) {
     v128_u16_t mask = (v128_u16_t) (v0.u16 > v1.u16);
     return (v128_t) {
         .u16 = (v0.u16 & mask) | (v1.u16 & ~mask)
+    };
+    #endif
+}
+
+// Returns all ones in each lane where v0 >= x, else zero.
+static inline v128_t vcmp_ge_n_u8(v128_t v0, uint8_t x) {
+    #if (__ARM_ARCH >= 8)
+    return (v128_t) vpselq_u8(vdupq_n_u8(0xFF), vdupq_n_u8(0), vcmpcsq_n_u8(v0.u8, x));
+    #elif (__ARM_ARCH >= 7)
+    uint32_t t = __USUB8(v0.u32[0], x * 0x01010101U);
+    (void) t;
+    return (v128_t) {
+        .u32 = { __SEL(0xFFFFFFFF, 0) }
+    };
+    #else
+    return (v128_t) {
+        .u8 = (v128_u8_t) (v0.u8 >= vdup_u8(x).u8)
+    };
+    #endif
+}
+
+// Returns all ones in each lane where v0 < x, else zero.
+static inline v128_t vcmp_lt_n_u8(v128_t v0, uint8_t x) {
+    #if (__ARM_ARCH >= 8)
+    return (v128_t) vpselq_u8(vdupq_n_u8(0), vdupq_n_u8(0xFF), vcmpcsq_n_u8(v0.u8, x));
+    #elif (__ARM_ARCH >= 7)
+    uint32_t t = __USUB8(v0.u32[0], x * 0x01010101U);
+    (void) t;
+    return (v128_t) {
+        .u32 = { __SEL(0, 0xFFFFFFFF) }
+    };
+    #else
+    return (v128_t) {
+        .u8 = (v128_u8_t) (v0.u8 < vdup_u8(x).u8)
     };
     #endif
 }
@@ -1724,6 +1902,17 @@ static inline v128_t vldr_u8_gather(const uint8_t *p, v128_t offsets) {
     v0.u8[1] = *(p + offsets.u8[1]);
     v0.u8[2] = *(p + offsets.u8[2]);
     v0.u8[3] = *(p + offsets.u8[3]);
+    return v0;
+    #endif
+}
+
+static inline v128_t vldr_u8_widen_u16_gather(const uint8_t *p, v128_t offsets) {
+    #if (__ARM_ARCH >= 8)
+    return (v128_t) vldrbq_gather_offset_u16(p, offsets.u16);
+    #else
+    v128_t v0;
+    v0.u16[0] = *(p + offsets.u16[0]);
+    v0.u16[1] = *(p + offsets.u16[1]);
     return v0;
     #endif
 }
@@ -1803,6 +1992,17 @@ static inline v128_t vldr_u16_pred(const uint16_t *p, v128_predicate_t pred) {
     #endif
 }
 
+static inline v128_t vldr_s16_gather(const int16_t *p, v128_t offsets) {
+    #if (__ARM_ARCH >= 8)
+    return (v128_t) vldrhq_gather_shifted_offset_s16(p, offsets.u16);
+    #else
+    v128_t v0;
+    v0.s16[0] = *(p + offsets.u16[0]);
+    v0.s16[1] = *(p + offsets.u16[1]);
+    return v0;
+    #endif
+}
+
 static inline v128_t vldr_u16_gather_pred(const uint16_t *p, v128_t offsets, v128_predicate_t pred) {
     #if (__ARM_ARCH >= 8)
     return (v128_t) vldrhq_gather_shifted_offset_z_u16(p, offsets.u16, pred);
@@ -1858,6 +2058,22 @@ static inline void vstr_u16_pred(uint16_t *p, v128_t v0, v128_predicate_t pred) 
     #endif
 }
 
+static inline v128_t vldr_u8_widen_u16(const uint8_t *p) {
+    #if (__ARM_ARCH >= 8)
+    return (v128_t) vldrbq_u16(p);
+    #elif (__ARM_ARCH >= 7)
+    uint32_t v = *((const uint16_t *) p);
+    return (v128_t) {
+        .u32 = { (v & 0xFF) | ((v & 0xFF00) << 8) }
+    };
+    #else
+    v128_t v0;
+    v0.u16[0] = p[0];
+    v0.u16[1] = p[1];
+    return v0;
+    #endif
+}
+
 static inline v128_t vldr_u8_widen_u16_pred(uint8_t *p, v128_predicate_t pred) {
     #if (__ARM_ARCH >= 8)
     return (v128_t) vldrbq_z_u16(p, pred);
@@ -1873,6 +2089,18 @@ static inline v128_t vldr_u8_widen_u16_pred(uint8_t *p, v128_predicate_t pred) {
     }
 
     return v0;
+    #endif
+}
+
+static inline void vstr_u16_narrow_u8(uint8_t *p, v128_t v0) {
+    #if (__ARM_ARCH >= 8)
+    vstrbq_u16(p, v0.u16);
+    #elif (__ARM_ARCH >= 7)
+    uint32_t v = v0.u32[0];
+    *((uint16_t *) p) = (v & 0xFF) | ((v >> 8) & 0xFF00);
+    #else
+    p[0] = v0.u8[0];
+    p[1] = v0.u8[2];
     #endif
 }
 
@@ -2020,6 +2248,18 @@ static inline v2x_rows_t vld2_u8(const uint8_t *p) {
     rows.r0.u8 = r.val[0];
     rows.r1.u8 = r.val[1];
     return rows;
+    #elif (__ARM_ARCH >= 7)
+    uint32_t w0 = *((const uint32_t *) p);
+    uint32_t w1 = *((const uint32_t *) (p + 4));
+    // MSB [0, b2, 0, b0] LSB and MSB [0, b6, 0, b4] LSB -> MSB [b6, b4, b2, b0] LSB.
+    uint32_t e0 = __UXTB16(w0);
+    uint32_t e1 = __UXTB16(w1);
+    uint32_t o0 = __UXTB16_RORn(w0, 8);
+    uint32_t o1 = __UXTB16_RORn(w1, 8);
+    return (v2x_rows_t) {
+        .r0 = { .u32 = { __PKHBT(e0, e1, 16) | (__PKHTB(e1, e0, 16) << 8) } },
+        .r1 = { .u32 = { __PKHBT(o0, o1, 16) | (__PKHTB(o1, o0, 16) << 8) } }
+    };
     #else
     v128_t r0;
     r0.u8[0] = p[0];
@@ -2081,6 +2321,14 @@ static inline void vst2_u8(uint8_t *p, v2x_rows_t v0) {
     rows.val[0] = v0.r0.u8;
     rows.val[1] = v0.r1.u8;
     vst2q(p, rows);
+    #elif (__ARM_ARCH >= 7)
+    // MSB [o1, o0, e1, e0] LSB -> MSB [o1, e1, o0, e0] LSB by swapping the middle bytes.
+    uint32_t w0 = __PKHBT(v0.r0.u32[0], v0.r1.u32[0], 16);
+    uint32_t w1 = __PKHTB(v0.r1.u32[0], v0.r0.u32[0], 16);
+    uint32_t t0 = (w0 ^ (w0 >> 8)) & 0x0000FF00;
+    uint32_t t1 = (w1 ^ (w1 >> 8)) & 0x0000FF00;
+    *((uint32_t *) p) = w0 ^ (t0 | (t0 << 8));
+    *((uint32_t *) (p + 4)) = w1 ^ (t1 | (t1 << 8));
     #else
     p[0] = v0.r0.u8[0];
     p[1] = v0.r1.u8[0];
@@ -2241,6 +2489,38 @@ static inline v128_t vrgb_pixels_to_grayscale(vrgb_pixels_t pixels) {
 
 // In the case of vectors larger than 32-bits the pattern is repeated for every 32-bits.
 //
+// pixels.r = MSB [0, R1, 0, R0] LSB pixels where each pixel is 8-bits.
+// pixels.g = MSB [0, G1, 0, G0] LSB pixels where each pixel is 8-bits.
+// pixels.b = MSB [0, B1, 0, B0] LSB pixels where each pixel is 8-bits.
+//
+// CB == ((B * 64) - ((R * 21) + (G * 43))) / 128
+//
+// Returns 2x int8_t CB (MSB [garbage, CB1, garbage, CB0] LSB) pixels for every 32-bits.
+static inline v128_t vrgb_pixels_to_cb(vrgb_pixels_t pixels) {
+    pixels.r = vmul_n_s16(pixels.r, -21);
+    pixels.r = vmla_n_s16(pixels.g, -43, pixels.r);
+    pixels.r = vmla_n_s16(pixels.b, 64, pixels.r);
+    return vlsr_u32(pixels.r, 7);
+}
+
+// In the case of vectors larger than 32-bits the pattern is repeated for every 32-bits.
+//
+// pixels.r = MSB [0, R1, 0, R0] LSB pixels where each pixel is 8-bits.
+// pixels.g = MSB [0, G1, 0, G0] LSB pixels where each pixel is 8-bits.
+// pixels.b = MSB [0, B1, 0, B0] LSB pixels where each pixel is 8-bits.
+//
+// CR == ((R * 64) - ((G * 54) + (B * 10))) / 128
+//
+// Returns 2x int8_t CR (MSB [garbage, CR1, garbage, CR0] LSB) pixels for every 32-bits.
+static inline v128_t vrgb_pixels_to_cr(vrgb_pixels_t pixels) {
+    pixels.r = vmul_n_s16(pixels.r, 64);
+    pixels.r = vmla_n_s16(pixels.g, -54, pixels.r);
+    pixels.r = vmla_n_s16(pixels.b, -10, pixels.r);
+    return vlsr_u32(pixels.r, 7);
+}
+
+// In the case of vectors larger than 32-bits the pattern is repeated for every 32-bits.
+//
 // 2x uint16_t RGB565 (MSB [RGB1, RGB0] LSB) pixels for every 32-bits.
 //
 // Returns pixels.r = MSB [xxx, R1, xxx, R0] LSB pixels where each pixel is 8-bits.
@@ -2333,7 +2613,7 @@ static inline void vrgb_pixels_store_binary(uint32_t *p, uint32_t x, vrgb_pixels
         mask = (1 << (count - min)) - 1;
 
         v = p[index + 1];
-        v = (v & ~mask) | (bits & mask);
+        v = (v & ~mask) | ((bits >> min) & mask);
         p[index + 1] = v;
     }
 }

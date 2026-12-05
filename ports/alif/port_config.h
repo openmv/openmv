@@ -140,6 +140,8 @@ struct {                    \
 #define OMV_CSI_PORT_BITS       \
     struct {                    \
         CPI_Type *base;         \
+        float isp_luminance;    \
+        float isp_black_level;  \
     };
 
 #endif // __PORT_CONFIG_H__
