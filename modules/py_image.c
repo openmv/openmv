@@ -1848,16 +1848,6 @@ static mp_obj_t py_image_draw_image(size_t n_args, const mp_obj_t *pos_args, mp_
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_draw_image_obj, 1, py_image_draw_image);
 
-#if (OMV_GPU_3D_ENABLE == 1)
-// Raises the error of a 3D drawing function (imlib_draw_surface, imlib_draw_voxels).
-static void py_image_check_3d(int ret) {
-    if (ret == -2) {
-        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("Out of memory"));
-    } else if (ret) {
-        mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("3D drawing isn't supported on this image"));
-    }
-}
-
 // Returns a dense float ndarray of shape (h, w, c), and its h and w.
 static float *py_image_get_grid(mp_obj_t arg, size_t c, size_t *h, size_t *w) {
     if (!MP_OBJ_IS_TYPE(arg, &ulab_ndarray_type)) {
@@ -1881,6 +1871,85 @@ static float *py_image_get_grid(mp_obj_t arg, size_t c, size_t *h, size_t *w) {
     mp_raise_msg_varg(&mp_type_ValueError,
                       MP_ERROR_TEXT("Expected a dense float ndarray with shape (h, w, %d)"), c);
     #endif
+}
+
+// Draws a flow field, a (h, w, 2) float ndarray of (dx, dy) per cell covering roi, as arrows.
+// confidence: optional dense float ndarray with one value per cell (higher is more reliable);
+// arrows whose cells' mean confidence is below min_confidence aren't drawn.
+static mp_obj_t py_image_draw_flow(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
+    enum {
+        ARG_roi, ARG_step, ARG_scale, ARG_max_speed, ARG_min_speed, ARG_color, ARG_thickness, ARG_outline,
+        ARG_confidence, ARG_min_confidence
+    };
+    static const mp_arg_t allowed_args[] = {
+        { MP_QSTR_roi,            MP_ARG_OBJ | MP_ARG_KW_ONLY,  {.u_rom_obj = MP_ROM_NONE} },
+        { MP_QSTR_step,           MP_ARG_INT | MP_ARG_KW_ONLY,  {.u_int = 0} },
+        { MP_QSTR_scale,          MP_ARG_OBJ | MP_ARG_KW_ONLY,  {.u_rom_obj = MP_ROM_NONE} },
+        { MP_QSTR_max_speed,      MP_ARG_OBJ | MP_ARG_KW_ONLY,  {.u_rom_obj = MP_ROM_NONE} },
+        { MP_QSTR_min_speed,      MP_ARG_OBJ | MP_ARG_KW_ONLY,  {.u_rom_obj = MP_ROM_NONE} },
+        { MP_QSTR_color,          MP_ARG_OBJ | MP_ARG_KW_ONLY,  {.u_rom_obj = MP_ROM_NONE} },
+        { MP_QSTR_thickness,      MP_ARG_INT | MP_ARG_KW_ONLY,  {.u_int = 1} },
+        { MP_QSTR_outline,        MP_ARG_BOOL | MP_ARG_KW_ONLY, {.u_bool = true} },
+        { MP_QSTR_confidence,     MP_ARG_OBJ | MP_ARG_KW_ONLY,  {.u_rom_obj = MP_ROM_NONE} },
+        { MP_QSTR_min_confidence, MP_ARG_OBJ | MP_ARG_KW_ONLY,  {.u_rom_obj = MP_ROM_NONE} },
+    };
+
+    image_t *image = py_helper_arg_to_image(pos_args[0], ARG_IMAGE_MUTABLE);
+
+    size_t fh, fw;
+    const float *flow = py_image_get_grid(pos_args[1], 2, &fh, &fw);
+
+    mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
+    mp_arg_parse_all(n_args - 2, pos_args + 2, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
+
+    if ((args[ARG_step].u_int < 0) || (args[ARG_thickness].u_int < 1)) {
+        mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("Expected step >= 0 and thickness >= 1"));
+    }
+
+    const float *confidence = NULL;
+    if (args[ARG_confidence].u_obj != mp_const_none) {
+        mp_obj_t c = args[ARG_confidence].u_obj;
+        if (!MP_OBJ_IS_TYPE(c, &ulab_ndarray_type)) {
+            mp_raise_TypeError(MP_ERROR_TEXT("Expected a ndarray confidence"));
+        }
+        ndarray_obj_t *array = MP_OBJ_TO_PTR(c);
+        if ((array->dtype != NDARRAY_FLOAT) || !ndarray_is_dense(array) || (array->len != (fh * fw))) {
+            mp_raise_msg(&mp_type_ValueError,
+                         MP_ERROR_TEXT("Expected a dense float confidence with a value per flow cell"));
+        }
+        confidence = (const float *) array->array;
+    }
+
+    image_flow_draw_t params = {
+        .roi = py_helper_arg_to_roi(args[ARG_roi].u_obj, image),
+        .step = args[ARG_step].u_int,
+        .scale = (args[ARG_scale].u_obj == mp_const_none) ? 0.0f : mp_obj_get_float(args[ARG_scale].u_obj),
+        .max_speed = (args[ARG_max_speed].u_obj == mp_const_none) ?
+                     0.0f : mp_obj_get_float(args[ARG_max_speed].u_obj),
+        .min_speed = (args[ARG_min_speed].u_obj == mp_const_none) ?
+                     0.0f : mp_obj_get_float(args[ARG_min_speed].u_obj),
+        .color = (args[ARG_color].u_obj == mp_const_none) ?
+                 -1 : py_helper_arg_to_color(image, args[ARG_color].u_obj, -1),
+        .thickness = args[ARG_thickness].u_int,
+        .outline = args[ARG_outline].u_bool,
+        .confidence = confidence,
+        .min_confidence = (args[ARG_min_confidence].u_obj == mp_const_none) ?
+                          0.0f : mp_obj_get_float(args[ARG_min_confidence].u_obj),
+    };
+
+    imlib_draw_flow(image, flow, fw, fh, &params);
+    return pos_args[0];
+}
+static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_draw_flow_obj, 2, py_image_draw_flow);
+
+#if (OMV_GPU_3D_ENABLE == 1)
+// Raises the error of a 3D drawing function (imlib_draw_surface, imlib_draw_voxels).
+static void py_image_check_3d(int ret) {
+    if (ret == -2) {
+        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("Out of memory"));
+    } else if (ret) {
+        mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("3D drawing isn't supported on this image"));
+    }
 }
 
 static mp_obj_t py_image_draw_surface(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
@@ -4471,6 +4540,7 @@ static const mp_rom_map_elem_t locals_dict_table[] = {
     {MP_ROM_QSTR(MP_QSTR_draw_cross),          MP_ROM_PTR(&py_image_draw_cross_obj)},
     {MP_ROM_QSTR(MP_QSTR_draw_detection),      MP_ROM_PTR(&py_image_draw_detection_obj)},
     {MP_ROM_QSTR(MP_QSTR_draw_arrow),          MP_ROM_PTR(&py_image_draw_arrow_obj)},
+    {MP_ROM_QSTR(MP_QSTR_draw_flow),           MP_ROM_PTR(&py_image_draw_flow_obj)},
     {MP_ROM_QSTR(MP_QSTR_draw_edges),          MP_ROM_PTR(&py_image_draw_edges_obj)},
     #if (OMV_GENX320_ENABLE == 1)
     {MP_ROM_QSTR(MP_QSTR_draw_event_histogram), MP_ROM_PTR(&py_image_draw_event_histogram_obj)},
