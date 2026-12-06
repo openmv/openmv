@@ -76,6 +76,18 @@ static inline void vdeyuv_rgb565(int n, const uint16_t *src_row_ptr, uint16_t *d
 // source row is loaded before the destination row is stored, so the conversion can be in place.
 static int vdeyuv_line_rgb565(int x_start, int x_end, int y_row, uint16_t *dst_row_ptr, image_t *src) {
     int src_w = src->w;
+    uint16_t *src_row_ptr = ((uint16_t *) src->data) + (y_row * src_w);
+    bool yuv = (src->pixfmt == PIXFORMAT_YUV422);
+
+    // An odd start column is the second pixel of a pair, so convert that pair on its own and
+    // keep only the second pixel, then continue from the even column after it.
+    if ((x_start % 2) && (x_start < x_end)) {
+        uint16_t pair[UINT16_VECTOR_SIZE];
+        vdeyuv_rgb565(2, src_row_ptr + x_start - 1, pair, yuv);
+        dst_row_ptr[x_start] = pair[1];
+        x_start += 1;
+    }
+
     int x_limit = IM_MIN(x_end, src_w - 1);
 
     if (x_limit <= x_start) {
@@ -84,10 +96,10 @@ static int vdeyuv_line_rgb565(int x_start, int x_end, int y_row, uint16_t *dst_r
 
     // Pixel pairs start at x_start, x_start + 2, ... and both pixels of each pair are written.
     int n = ((x_limit - x_start + 1) / 2) * 2;
-    uint16_t *src_row_ptr = ((uint16_t *) src->data) + (y_row * src_w) + x_start;
+    src_row_ptr += x_start;
     dst_row_ptr += x_start;
 
-    if (src->pixfmt == PIXFORMAT_YUV422) {
+    if (yuv) {
         vdeyuv_rgb565(n, src_row_ptr, dst_row_ptr, true);
     } else {
         vdeyuv_rgb565(n, src_row_ptr, dst_row_ptr, false);
@@ -109,8 +121,10 @@ void imlib_deyuv_line(int x_start, int x_end, int y_row, void *dst_row_ptr, pixf
     }
     #endif
 
+    // YUV pixels share their chroma in pairs that start on even columns, so start from the pair
+    // of the first pixel and skip the pixel before an odd start column.
     // If the image is an odd width this will go for the last loop and we drop the last column.
-    for (int x = x_start; x < x_end; x += 2) {
+    for (int x = x_start & ~1; x < x_end; x += 2) {
         int32_t row_yuv; // signed
 
         // keep pixels in bounds
@@ -131,7 +145,9 @@ void imlib_deyuv_line(int x_start, int x_end, int y_row, void *dst_row_ptr, pixf
         switch (pixfmt) {
             case PIXFORMAT_BINARY: {
                 uint32_t *row_ptr_32 = (uint32_t *) dst_row_ptr;
-                IMAGE_PUT_BINARY_PIXEL_FAST(row_ptr_32, x, (y0 >> 7));
+                if (x >= x_start) {
+                    IMAGE_PUT_BINARY_PIXEL_FAST(row_ptr_32, x, (y0 >> 7));
+                }
 
                 if (x != w_limit) {
                     IMAGE_PUT_BINARY_PIXEL_FAST(row_ptr_32, x + 1, (y1 >> 7));
@@ -141,7 +157,9 @@ void imlib_deyuv_line(int x_start, int x_end, int y_row, void *dst_row_ptr, pixf
             }
             case PIXFORMAT_GRAYSCALE: {
                 uint8_t *row_ptr_8 = (uint8_t *) dst_row_ptr;
-                IMAGE_PUT_GRAYSCALE_PIXEL_FAST(row_ptr_8, x, y0);
+                if (x >= x_start) {
+                    IMAGE_PUT_GRAYSCALE_PIXEL_FAST(row_ptr_8, x, y0);
+                }
 
                 if (x != w_limit) {
                     IMAGE_PUT_GRAYSCALE_PIXEL_FAST(row_ptr_8, x + 1, y1);
@@ -174,7 +192,9 @@ void imlib_deyuv_line(int x_start, int x_end, int y_row, void *dst_row_ptr, pixf
                 g0 = __USAT(g0, 8);
                 b0 = __USAT(b0, 8);
                 int rgb565_0 = COLOR_R8_G8_B8_TO_RGB565(r0, g0, b0);
-                IMAGE_PUT_RGB565_PIXEL_FAST(row_ptr_16, x, rgb565_0);
+                if (x >= x_start) {
+                    IMAGE_PUT_RGB565_PIXEL_FAST(row_ptr_16, x, rgb565_0);
+                }
 
                 if (x != w_limit) {
                     int r1 = y1 + ry, g1 = y1 - gy, b1 = y1 + by;
