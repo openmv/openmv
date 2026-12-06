@@ -74,6 +74,11 @@
 // Longest wait for a capture in progress to finish before the CPI is reset.
 #define OMV_CSI_ABORT_TIMEOUT_MS    (200)
 
+// Offset of the debayer's tone curve at the default brightness, in fractions of full scale.
+#ifndef ALIF_CSI_BRIGHTNESS
+#define ALIF_CSI_BRIGHTNESS         (-0.2f)
+#endif
+
 static uint32_t omv_csi_get_fb_offset(omv_csi_t *csi);
 
 void CAM_IRQHandler(void) {
@@ -143,11 +148,29 @@ static bool alif_csi_is_active(omv_csi_t *csi) {
     return (cpi->CAM_CTRL & CAM_CTRL_BUSY);
 }
 
+// The debayer applies the brightness, contrast and gamma with its tone curve. It has no color
+// conversion for the saturation.
+static int alif_csi_isp_update(omv_csi_t *csi) {
+    #ifdef IMLIB_ENABLE_GAMMA_LUT
+    if (csi->saturation != 1.0f) {
+        return OMV_CSI_ERROR_CTL_UNSUPPORTED;
+    }
+
+    // The contrast scales the curve around mid-gray.
+    float brightness = ALIF_CSI_BRIGHTNESS + csi->brightness + 0.5f * (1.0f - csi->contrast);
+    imlib_update_gamma_table(brightness, csi->contrast, csi->gamma);
+    return 0;
+    #else
+    return OMV_CSI_ERROR_CTL_UNSUPPORTED;
+    #endif
+}
+
 int alif_csi_isp_reset(omv_csi_t *csi) {
     #ifdef IMLIB_ENABLE_GAMMA_LUT
-    imlib_update_gamma_table(-0.2f, 1.0f, 2.2f);
-    #endif
+    return alif_csi_isp_update(csi);
+    #else
     return 0;
+    #endif
 }
 
 int alif_csi_config(omv_csi_t *csi, omv_csi_config_t config) {
@@ -440,6 +463,7 @@ int omv_csi_ops_init(omv_csi_t *csi) {
     csi->config = alif_csi_config;
     csi->snapshot = alif_csi_snapshot;
     csi->isp_reset = alif_csi_isp_reset;
+    csi->isp_update = alif_csi_isp_update;
 
     // Set CSI clock ops.
     csi->clk->freq = OMV_CSI_CLK_FREQUENCY;
