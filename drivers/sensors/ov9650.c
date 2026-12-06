@@ -303,7 +303,8 @@ static int set_framesize(omv_csi_t *csi, omv_csi_framesize_t framesize) {
     return 0;
 }
 
-static int set_brightness(omv_csi_t *csi, int level) {
+static int set_brightness(omv_csi_t *csi, float value) {
+    int level = fast_roundf(value);
     int i;
 
     static uint8_t regs[NUM_BR_LEVELS + 1][3] = {

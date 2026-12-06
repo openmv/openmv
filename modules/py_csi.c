@@ -480,7 +480,7 @@ static MP_DEFINE_CONST_FUN_OBJ_2(py_csi_gainceiling_obj, py_csi_gainceiling);
 static mp_obj_t py_csi_brightness(mp_obj_t self_in, mp_obj_t brightness) {
     py_csi_obj_t *self = MP_OBJ_TO_PTR(self_in);
 
-    if (omv_csi_set_brightness(self->csi, mp_obj_get_int(brightness)) != 0) {
+    if (omv_csi_set_brightness(self->csi, mp_obj_get_float(brightness)) != 0) {
         return mp_const_false;
     }
 
@@ -491,7 +491,7 @@ static MP_DEFINE_CONST_FUN_OBJ_2(py_csi_brightness_obj, py_csi_brightness);
 static mp_obj_t py_csi_contrast(mp_obj_t self_in, mp_obj_t contrast) {
     py_csi_obj_t *self = MP_OBJ_TO_PTR(self_in);
 
-    if (omv_csi_set_contrast(self->csi, mp_obj_get_int(contrast)) != 0) {
+    if (omv_csi_set_contrast(self->csi, mp_obj_get_float(contrast)) != 0) {
         return mp_const_false;
     }
 
@@ -502,7 +502,7 @@ static MP_DEFINE_CONST_FUN_OBJ_2(py_csi_contrast_obj, py_csi_contrast);
 static mp_obj_t py_csi_saturation(mp_obj_t self_in, mp_obj_t saturation) {
     py_csi_obj_t *self = MP_OBJ_TO_PTR(self_in);
 
-    if (omv_csi_set_saturation(self->csi, mp_obj_get_int(saturation)) != 0) {
+    if (omv_csi_set_saturation(self->csi, mp_obj_get_float(saturation)) != 0) {
         return mp_const_false;
     }
 

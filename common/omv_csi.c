@@ -1090,7 +1090,7 @@ __weak int omv_csi_set_windowing(omv_csi_t *csi, int x, int y, int w, int h) {
     return omv_csi_config(csi, OMV_CSI_CONFIG_WINDOWING);
 }
 
-__weak int omv_csi_set_contrast(omv_csi_t *csi, int level) {
+__weak int omv_csi_set_contrast(omv_csi_t *csi, float level) {
     // Check if the control is supported.
     if (csi->set_contrast == NULL) {
         return OMV_CSI_ERROR_CTL_UNSUPPORTED;
@@ -1104,7 +1104,7 @@ __weak int omv_csi_set_contrast(omv_csi_t *csi, int level) {
     return 0;
 }
 
-__weak int omv_csi_set_brightness(omv_csi_t *csi, int level) {
+__weak int omv_csi_set_brightness(omv_csi_t *csi, float level) {
     // Check if the control is supported.
     if (csi->set_brightness == NULL) {
         return OMV_CSI_ERROR_CTL_UNSUPPORTED;
@@ -1118,7 +1118,7 @@ __weak int omv_csi_set_brightness(omv_csi_t *csi, int level) {
     return 0;
 }
 
-__weak int omv_csi_set_saturation(omv_csi_t *csi, int level) {
+__weak int omv_csi_set_saturation(omv_csi_t *csi, float level) {
     // Check if the control is supported.
     if (csi->set_saturation == NULL) {
         return OMV_CSI_ERROR_CTL_UNSUPPORTED;

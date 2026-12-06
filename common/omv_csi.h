@@ -604,9 +604,9 @@ typedef struct _omv_csi {
     int (*set_pixformat) (omv_csi_t *csi, pixformat_t pixformat);
     int (*set_framesize) (omv_csi_t *csi, omv_csi_framesize_t framesize);
     int (*set_framerate) (omv_csi_t *csi, int framerate);
-    int (*set_contrast) (omv_csi_t *csi, int level);
-    int (*set_brightness) (omv_csi_t *csi, int level);
-    int (*set_saturation) (omv_csi_t *csi, int level);
+    int (*set_contrast) (omv_csi_t *csi, float level);
+    int (*set_brightness) (omv_csi_t *csi, float level);
+    int (*set_saturation) (omv_csi_t *csi, float level);
     int (*set_gainceiling) (omv_csi_t *csi, omv_csi_gainceiling_t gainceiling);
     int (*set_quality) (omv_csi_t *csi, int quality);
     int (*set_colorbar) (omv_csi_t *csi, int enable);
@@ -712,13 +712,13 @@ bool omv_csi_get_cropped(omv_csi_t *csi);
 int omv_csi_set_windowing(omv_csi_t *csi, int x, int y, int w, int h);
 
 // Set the sensor contrast level (from -3 to +3).
-int omv_csi_set_contrast(omv_csi_t *csi, int level);
+int omv_csi_set_contrast(omv_csi_t *csi, float level);
 
 // Set the sensor brightness level (from -3 to +3).
-int omv_csi_set_brightness(omv_csi_t *csi, int level);
+int omv_csi_set_brightness(omv_csi_t *csi, float level);
 
 // Set the sensor saturation level (from -3 to +3).
-int omv_csi_set_saturation(omv_csi_t *csi, int level);
+int omv_csi_set_saturation(omv_csi_t *csi, float level);
 
 // Set the sensor AGC gain ceiling.
 // Note: This function has no effect when AGC (Automatic Gain Control) is disabled.

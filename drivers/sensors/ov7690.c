@@ -331,7 +331,8 @@ static int set_framesize(omv_csi_t *csi, omv_csi_framesize_t framesize) {
     return ret;
 }
 
-static int set_contrast(omv_csi_t *csi, int level) {
+static int set_contrast(omv_csi_t *csi, float value) {
+    int level = fast_roundf(value);
     uint8_t reg;
     int ret = 0;
     int new_level = NUM_CONTRAST_LEVELS / 2;
@@ -349,11 +350,12 @@ static int set_contrast(omv_csi_t *csi, int level) {
     return ret;
 }
 
-static int set_brightness(omv_csi_t *csi, int level) {
+static int set_brightness(omv_csi_t *csi, float level) {
     return 0;
 }
 
-static int set_saturation(omv_csi_t *csi, int level) {
+static int set_saturation(omv_csi_t *csi, float value) {
+    int level = fast_roundf(value);
     uint8_t reg;
     int ret = 0;
     int new_level = NUM_SATURATION_LEVELS / 2;
