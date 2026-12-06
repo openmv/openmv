@@ -76,6 +76,18 @@ static inline void vdeyuv_rgb565(int n, const uint16_t *src_row_ptr, uint16_t *d
 // source row is loaded before the destination row is stored, so the conversion can be in place.
 static int vdeyuv_line_rgb565(int x_start, int x_end, int y_row, uint16_t *dst_row_ptr, image_t *src) {
     int src_w = src->w;
+    uint16_t *src_row_ptr = ((uint16_t *) src->data) + (y_row * src_w);
+    bool yuv = (src->pixfmt == PIXFORMAT_YUV422);
+
+    // An odd start column is the second pixel of a pair, so convert that pair on its own and
+    // keep only the second pixel, then continue from the even column after it.
+    if ((x_start % 2) && (x_start < x_end)) {
+        uint16_t pair[UINT16_VECTOR_SIZE];
+        vdeyuv_rgb565(2, src_row_ptr + x_start - 1, pair, yuv);
+        dst_row_ptr[x_start] = pair[1];
+        x_start += 1;
+    }
+
     int x_limit = IM_MIN(x_end, src_w - 1);
 
     if (x_limit <= x_start) {
@@ -84,10 +96,10 @@ static int vdeyuv_line_rgb565(int x_start, int x_end, int y_row, uint16_t *dst_r
 
     // Pixel pairs start at x_start, x_start + 2, ... and both pixels of each pair are written.
     int n = ((x_limit - x_start + 1) / 2) * 2;
-    uint16_t *src_row_ptr = ((uint16_t *) src->data) + (y_row * src_w) + x_start;
+    src_row_ptr += x_start;
     dst_row_ptr += x_start;
 
-    if (src->pixfmt == PIXFORMAT_YUV422) {
+    if (yuv) {
         vdeyuv_rgb565(n, src_row_ptr, dst_row_ptr, true);
     } else {
         vdeyuv_rgb565(n, src_row_ptr, dst_row_ptr, false);
@@ -104,8 +116,7 @@ void imlib_deyuv_line(int x_start, int x_end, int y_row, void *dst_row_ptr, pixf
     uint16_t *rowptr_yuv = ((uint16_t *) src->data) + (y_row * src_w);
 
     #if (__ARM_ARCH >= 8)
-    // The vector path converts whole pixel pairs, so it can only start on an even column.
-    if ((pixfmt == PIXFORMAT_RGB565) && !(x_start % 2)) {
+    if (pixfmt == PIXFORMAT_RGB565) {
         x_start = vdeyuv_line_rgb565(x_start, x_end, y_row, dst_row_ptr, src);
     }
     #endif
