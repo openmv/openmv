@@ -178,10 +178,29 @@ static uint32_t stm_csi_mipi_bitrate(uint32_t mbps) {
 }
 #endif // USE_DCMIPP
 
+// The ISP applies the image controls of MIPI sensors: brightness, contrast and gamma with its
+// contrast table and the saturation with its color conversion, updated with the AWB.
+static int stm_csi_isp_update(omv_csi_t *csi) {
+    #if USE_DCMIPP
+    if (csi->mipi_if) {
+        #ifndef OMV_CSI_HW_CCM_ENABLE
+        if (csi->saturation != 1.0f) {
+            return OMV_CSI_ERROR_CTL_UNSUPPORTED;
+        }
+        #endif
+
+        // The contrast scales the curve around mid-gray.
+        float brightness = csi->brightness + 0.5f * (1.0f - csi->contrast);
+        return stm_isp_update_gamma_table(csi, DCMIPP_PIPE, brightness, csi->contrast, csi->gamma);
+    }
+    #endif // USE_DCMIPP
+    return OMV_CSI_ERROR_CTL_UNSUPPORTED;
+}
+
 int stm_csi_isp_reset(omv_csi_t *csi) {
     #if USE_DCMIPP
     if (csi->mipi_if) {
-        return stm_isp_update_gamma_table(csi, DCMIPP_PIPE, 0.0f, 1.0f, STM_ISP_GAMMA);
+        return stm_csi_isp_update(csi);
     }
     #endif // USE_DCMIPP
     return 0;
@@ -865,6 +884,7 @@ int omv_csi_ops_init(omv_csi_t *csi) {
     csi->shutdown = stm_csi_shutdown;
     csi->snapshot = stm_csi_snapshot;
     csi->isp_reset = stm_csi_isp_reset;
+    csi->isp_update = stm_csi_isp_update;
 
     // Set CSI clock ops.
     csi->clk->freq = OMV_CSI_CLK_FREQUENCY;
