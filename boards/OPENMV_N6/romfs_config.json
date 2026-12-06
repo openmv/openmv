@@ -3,157 +3,16 @@
     "size": "0x1800000",
     "entries": [
     {
-      "type": "ttf",
-      "path": "{TOP}/lib/fonts/Roboto-Regular.ttf",
-      "unicodes": "U+0020-007E,U+00A0-024F,U+0370-03FF,U+0400-04FF,U+2000-206F,U+20AC,U+2122,U+2190-2199,U+2713"
-    },
-    {
-      "type": "ttf",
-      "path": "{TOP}/lib/fonts/Roboto-Bold.ttf",
-      "unicodes": "U+0020-007E,U+00A0-024F,U+0370-03FF,U+0400-04FF,U+2000-206F,U+20AC,U+2122,U+2190-2199,U+2713"
-    },
-    {
-      "type": "ttf",
-      "path": "{TOP}/lib/fonts/Roboto-Italic.ttf",
-      "unicodes": "U+0020-007E,U+00A0-024F,U+0370-03FF,U+0400-04FF,U+2000-206F,U+20AC,U+2122,U+2190-2199,U+2713"
-    },
-    {
-      "type": "ttf",
-      "path": "{TOP}/lib/fonts/Roboto-BoldItalic.ttf",
-      "unicodes": "U+0020-007E,U+00A0-024F,U+0370-03FF,U+0400-04FF,U+2000-206F,U+20AC,U+2122,U+2190-2199,U+2713"
-    },
-    {
-      "type": "ttf",
-      "path": "{TOP}/lib/fonts/RobotoMono-Regular.ttf",
-      "unicodes": "U+0020-007E,U+00A0-024F,U+0370-03FF,U+0400-04FF,U+2000-206F,U+20AC,U+2122,U+2190-2199,U+2713",
-      "ascender": 0.8,
-      "descender": 0.2,
-      "default": true
-    },
-    {
-      "type": "ttf",
-      "path": "{TOP}/lib/fonts/RobotoMono-Bold.ttf",
-      "unicodes": "U+0020-007E,U+00A0-024F,U+0370-03FF,U+0400-04FF,U+2000-206F,U+20AC,U+2122,U+2190-2199,U+2713",
-      "ascender": 0.8,
-      "descender": 0.2
-    },
-    {
-      "type": "ttf",
-      "path": "{TOP}/lib/fonts/RobotoMono-Italic.ttf",
-      "unicodes": "U+0020-007E,U+00A0-024F,U+0370-03FF,U+0400-04FF,U+2000-206F,U+20AC,U+2122,U+2190-2199,U+2713",
-      "ascender": 0.8,
-      "descender": 0.2
-    },
-    {
-      "type": "ttf",
-      "path": "{TOP}/lib/fonts/RobotoMono-BoldItalic.ttf",
-      "unicodes": "U+0020-007E,U+00A0-024F,U+0370-03FF,U+0400-04FF,U+2000-206F,U+20AC,U+2122,U+2190-2199,U+2713",
-      "ascender": 0.8,
-      "descender": 0.2
-    },
-    {
-      "type": "ttf",
-      "path": "{TOP}/lib/fonts/DroidSansFallback.ttf",
-      "unicodes": "U+0020-007E,U+00A0-00FF,U+3000-303F,U+3040-30FF,U+FF01-FF5E",
-      "text_file": "{TOP}/lib/fonts/cjk_common.txt",
-      "fallback": true
-    },
-    {
-      "type": "ttf",
-      "path": "{TOP}/lib/fonts/DroidNaskh-Regular.ttf",
-      "unicodes": "U+0020-007E,U+00A0-00FF,U+0600-06FF,U+0750-077F,U+FB50-FDFF,U+FE70-FEFF",
-      "fallback": true
-    },
-    {
       "type": "tflite",
-      "path": "{TOP}/lib/models/fomo_face_detection.tflite",
+      "path": "{TOP}/lib/models/n6_hang_control.tflite",
       "alignment": 32,
       "profile": "default"
     },
     {
       "type": "tflite",
-      "path": "{TOP}/lib/models/force_int_quant.tflite",
+      "path": "{TOP}/lib/models/n6_hang_reshape_conv1d.tflite",
       "alignment": 32,
       "profile": "default"
-    },
-    {
-      "type": "tflite",
-      "path": "{TOP}/lib/models/person_detect.tflite",
-      "alignment": 32,
-      "profile": "default"
-    },
-    {
-      "type": "tflite",
-      "path": "{TOP}/lib/models/yolo_lc_192.tflite",
-      "alignment": 32,
-      "profile": "default"
-    },
-    {
-      "type": "tflite",
-      "path": "{TOP}/lib/models/yolov8n_192.tflite",
-      "alignment": 32,
-      "profile": "default"
-    },
-    {
-      "type": "tflite",
-      "path": "{TOP}/lib/models/blazeface_front_128.tflite",
-      "alignment": 32,
-      "profile": "default"
-    },
-    {
-      "type": "tflite",
-      "path": "{TOP}/lib/models/face_landmarks_192.tflite",
-      "alignment": 32,
-      "profile": "default"
-    },
-    {
-      "type": "tflite",
-      "path": "{TOP}/lib/models/palm_detection_full_192.tflite",
-      "alignment": 32,
-      "profile": "default"
-    },
-    {
-      "type": "tflite",
-      "path": "{TOP}/lib/models/hand_landmarks_full_224.tflite",
-      "alignment": 32,
-      "profile": "default"
-    },
-    {
-      "type": "tflite",
-      "path": "{TOP}/lib/models/movenet_singlepose_192.tflite",
-      "alignment": 32,
-      "profile": "default"
-    },
-    {
-      "type": "tflite",
-      "path": "{TOP}/lib/models/lepton_sr.tflite",
-      "alignment": 32,
-      "profile": "default"
-    },
-    {
-      "type": "tflite",
-      "path": "{TOP}/lib/models/vl53l9cx_sr.tflite",
-      "alignment": 32,
-      "profile": "default"
-    },
-    {
-      "type": "data",
-      "path": "{TOP}/lib/models/vl53l9cx_calib.json"
-    },
-    {
-      "type": "haar",
-      "path": "{TOP}/lib/haar/haarcascade_eye.xml",
-      "stages": 0
-    },
-    {
-      "type": "haar",
-      "path": "{TOP}/lib/haar/haarcascade_smile.xml",
-      "stages": 0
-    },
-    {
-      "type": "haar",
-      "path": "{TOP}/lib/haar/haarcascade_frontalface.xml",
-      "stages": 0
     }
     ]
   }
