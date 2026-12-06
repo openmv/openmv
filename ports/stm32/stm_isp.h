@@ -38,9 +38,6 @@
 #include "omv_csi.h"
 
 #ifdef DCMIPP
-// Gamma of the ISP's contrast table.
-#define STM_ISP_GAMMA   (2.2f)
-
 int stm_isp_init(omv_csi_t *csi, uint32_t pipe, pixformat_t pixformat, bool raw_output);
 int stm_isp_update_gamma_table(omv_csi_t *csi, uint32_t pipe,
                                float brightness, float contrast, float gamma);
