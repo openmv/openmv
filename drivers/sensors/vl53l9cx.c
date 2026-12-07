@@ -71,6 +71,7 @@
 #define VL53L9CX_CMD_REG                (0x0400)
 #define VL53L9CX_CMD_ACK_FRAME          (0x06)
 #define VL53L9CX_CMD_DSS_UNMAP          (0x0B)
+#define VL53L9CX_CMD_EXT_CLOCK          (0x08)
 #define VL53L9CX_CMD_TIMEOUT_MS         (30)
 
 // Bit 15 of each depth sample is set when the zone has a valid return, not part of the
@@ -205,7 +206,7 @@ typedef struct vl53l9cx_state {
     uint16_t *history;
     uint8_t history_index;
     uint8_t history_count;
-    // The lens' optical center offset in SPADs, read at reset.
+    // The lens' optical center offset in SPADs, read once.
     bool lens_read;
     float lens_x;
     float lens_y;
@@ -323,6 +324,7 @@ int vl53l9_get_config_ext_clock(void *const p_dev, uint32_t *ext_clock) {
 }
 
 static int vl53l9cx_config(omv_csi_t *csi);
+static int command(omv_csi_t *csi, uint8_t cmd);
 
 static int read_reg(omv_csi_t *csi, uint16_t reg_addr) {
     uint8_t reg_data;
@@ -464,23 +466,32 @@ static int wait_state(omv_csi_t *csi, uint8_t fsm) {
     }
 }
 
+// Reads the calibration data, which the sensor reads with its fast clock. The
+// external clock is restored even if the read fails, as the sensor can't
+// stream on the fast clock. Must be called in standby.
+static int get_calib_data(omv_csi_t *csi, uint8_t *buf) {
+    vl53l9cx_state_t *state = csi->priv;
+
+    if (vl53l9_get_calib_data(csi, buf) != 0) {
+        command(csi, VL53L9CX_CMD_EXT_CLOCK);
+        return -1;
+    }
+
+    state->lens_x = calib_center(buf[VL53L9CX_CALIB_CENTER_X]);
+    state->lens_y = calib_center(buf[VL53L9CX_CALIB_CENTER_Y]);
+    state->lens_read = true;
+    return 0;
+}
+
 // Reads the lens' optical center offset. Must be called in standby.
 static int read_lens(omv_csi_t *csi) {
-    vl53l9cx_state_t *state = csi->priv;
     uint8_t *buf = uma_malloc(VL53L9CX_CALIB_SIZE, UMA_FAST | UMA_MAYBE);
 
     if (buf == NULL) {
         return -1;
     }
 
-    int ret = vl53l9_get_calib_data(csi, buf);
-
-    if (ret == 0) {
-        state->lens_x = calib_center(buf[VL53L9CX_CALIB_CENTER_X]);
-        state->lens_y = calib_center(buf[VL53L9CX_CALIB_CENTER_Y]);
-        state->lens_read = true;
-    }
-
+    int ret = get_calib_data(csi, buf);
     uma_free(buf);
     return ret;
 }
@@ -495,7 +506,7 @@ static int read_calibration(omv_csi_t *csi) {
         return -1;
     }
 
-    if (vl53l9_get_calib_data(csi, buf) != 0) {
+    if (get_calib_data(csi, buf) != 0) {
         uma_free(buf);
         return -1;
     }
@@ -1194,10 +1205,16 @@ static int reset(omv_csi_t *csi) {
     #endif
 
     // Clear the state, but keep whether the sensor is booted, which
-    // decides if it needs a power cycle below.
+    // decides if it needs a power cycle below, and the lens' offset.
     bool booted = state->booted;
+    bool lens_read = state->lens_read;
+    float lens_x = state->lens_x;
+    float lens_y = state->lens_y;
     memset(state, 0, sizeof(vl53l9cx_state_t));
     state->booted = booted;
+    state->lens_read = lens_read;
+    state->lens_x = lens_x;
+    state->lens_y = lens_y;
 
     state->binning = &vl53l9cx_binnings[0];
     state->context = VL53L9_CONTEXT_SHORT;
@@ -1227,7 +1244,9 @@ static int reset(omv_csi_t *csi) {
     }
 
     // The lens' calibration isn't needed to stream, it's only reported.
-    read_lens(csi);
+    if (!state->lens_read) {
+        read_lens(csi);
+    }
     return 0;
 }
 
