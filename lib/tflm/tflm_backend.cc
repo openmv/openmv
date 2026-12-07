@@ -68,11 +68,91 @@ using namespace tflite;
 #define TF_ARENA_ALIGN      (16)
 typedef MicroMutableOpResolver<113> MicroOpsResolver;
 
+#if OMV_TFLM_PROFILE
+#include "common/omv_cycles.h"
+
+// Times each op of an inference with the cycle counter, and prints the time per op type after
+// it (TFLM_PROFILE=1 builds, which link the TFLM library that calls the profiler per op).
+class ml_backend_profiler : public MicroProfilerInterface {
+public:
+static const uint32_t kMaxEvents = 512;
+const char *tags[kMaxEvents];
+uint32_t start[kMaxEvents];
+uint32_t cycles[kMaxEvents];
+uint32_t count = 0;
+
+ml_backend_profiler() {
+    omv_cycles_init();
+}
+
+uint32_t BeginEvent(const char *tag) override {
+    if (count >= kMaxEvents) {
+        return kMaxEvents;
+    }
+    tags[count] = tag;
+    cycles[count] = 0;
+    start[count] = omv_cycles_now();
+    return count++;
+}
+
+void EndEvent(uint32_t event) override {
+    if (event < kMaxEvents) {
+        cycles[event] = omv_cycles_now() - start[event];
+    }
+}
+
+void Print(uint32_t total) {
+    // Sum the events per tag (op type), then print them slowest first.
+    const char *names[64];
+    uint32_t sums[64], counts[64];
+    uint32_t n = 0, ops = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t j = 0;
+        while (j < n && strcmp(names[j], tags[i])) {
+            j++;
+        }
+        if (j == n) {
+            if (n == 64) {
+                continue;
+            }
+            names[n] = tags[i];
+            sums[n] = counts[n] = 0;
+            n++;
+        }
+        sums[j] += cycles[i];
+        counts[j]++;
+        ops += cycles[i];
+    }
+    mp_printf(MP_PYTHON_PRINTER, "tflm profile: %lu us total, %lu us in %lu ops\n",
+              omv_cycles_to_us(total), omv_cycles_to_us(ops), count);
+    for (uint32_t k = 0; k < n; k++) {
+        uint32_t best = k;
+        for (uint32_t j = k + 1; j < n; j++) {
+            if (sums[j] > sums[best]) {
+                best = j;
+            }
+        }
+        const char *tn = names[best]; names[best] = names[k]; names[k] = tn;
+        uint32_t ts = sums[best]; sums[best] = sums[k]; sums[k] = ts;
+        uint32_t tc = counts[best]; counts[best] = counts[k]; counts[k] = tc;
+        mp_printf(MP_PYTHON_PRINTER, "  %-24s %3lu x %8lu us %5lu.%lu%%\n", names[k], counts[k],
+                  omv_cycles_to_us(sums[k]), (uint32_t) (sums[k] * 100ULL / (total ? total : 1)),
+                  (uint32_t) (sums[k] * 1000ULL / (total ? total : 1) % 10));
+    }
+}
+
+TF_LITE_REMOVE_VIRTUAL_DELETE
+};
+#endif
+
 typedef struct ml_backend_state {
     uint8_t *arena;
     const Model *model;
     MicroOpsResolver *resolver;
     MicroInterpreter *interpreter;
+    #if OMV_TFLM_PROFILE
+    ml_backend_profiler *profiler;
+    #endif
 } ml_backend_state_t;
 
 // Allow  ports that provide their own abort() to take precedence.
@@ -274,10 +354,20 @@ static int ml_backend_init_model(py_ml_model_obj_t *model) {
     state->arena = m_new(uint8_t, arena_size);
     state->resolver = new(m_new0(MicroOpsResolver, 1)) MicroOpsResolver();
     ml_backend_init_ops_resolver(state->resolver);
+    #if OMV_TFLM_PROFILE
+    state->profiler = new(m_new0(ml_backend_profiler, 1)) ml_backend_profiler();
+    state->interpreter = new(m_new0(MicroInterpreter, 1)) MicroInterpreter(state->model,
+                                                                           *state->resolver,
+                                                                           state->arena,
+                                                                           arena_size,
+                                                                           nullptr,
+                                                                           state->profiler);
+    #else
     state->interpreter = new(m_new0(MicroInterpreter, 1)) MicroInterpreter(state->model,
                                                                            *state->resolver,
                                                                            state->arena,
                                                                            arena_size);
+    #endif
     if (state->interpreter->AllocateTensors() != kTfLiteOk) {
         mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("Failed to allocate tensors"));
     }
@@ -353,9 +443,18 @@ static int ml_backend_run_inference(py_ml_model_obj_t *model) {
     RegisterDebugLogCallback(ml_backend_log_handler);
     ml_backend_state_t *state = (ml_backend_state_t *) model->state;
 
+    #if OMV_TFLM_PROFILE
+    state->profiler->count = 0;
+    uint32_t t = omv_cycles_now();
+    #endif
+
     if (state->interpreter->Invoke() != kTfLiteOk) {
         mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("Invoke failed"));
     }
+
+    #if OMV_TFLM_PROFILE
+    state->profiler->Print(omv_cycles_now() - t);
+    #endif
 
     OMV_PROFILER_EXIT(ml_backend_run_inference);
     return 0;
