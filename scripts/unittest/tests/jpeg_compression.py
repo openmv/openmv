@@ -24,8 +24,19 @@ def unittest(data_path, temp_path):
     if jpeg_size >= uncompressed_size:
         return False
 
-    # Decompress
+    # Load a JPEG into the frame buffer
     img = image.Image(data_path + "/compressed.jpeg", copy_to_fb=True)
+
+    # Copy it: copying a frame buffer JPEG used to free the frame buffer
+    img_copy = img.copy()
+
+    if img_copy.format() != image.JPEG or img_copy.size() != img.size():
+        return False
+
+    if img_copy.bytearray() != img.bytearray():
+        return False
+
+    # Decompress it in place, which grows the frame buffer
     img.to_rgb565()
 
     # Verify dimensions
@@ -33,6 +44,10 @@ def unittest(data_path, temp_path):
         return False
 
     if img.format() != image.RGB565:
+        return False
+
+    # Verify the pixels match a decode of the copy
+    if img.bytearray() != img_copy.to_rgb565(copy=True).bytearray():
         return False
 
     return True
