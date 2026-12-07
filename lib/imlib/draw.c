@@ -5498,7 +5498,7 @@ void imlib_flood_fill(image_t *img, int x, int y,
 #endif // IMLIB_ENABLE_FLOOD_FILL
 
 // 3D drawing: surfaces and cubes, seen by a virtual camera. Their corners are projected and
-// sorted back to front here, in fast memory (UMA_FAST) if there's room, as it's read and
+// sorted back to front here, in fast memory (DTCM on the AE3) if there's room, as it's read and
 // written a lot, and the triangles and quads are drawn by the GPU (omv_gpu.h), on boards whose
 // GPU can (OMV_GPU_3D_ENABLE).
 #if (OMV_GPU_3D_ENABLE == 1)
@@ -5531,9 +5531,21 @@ static void imlib_draw_3d_sort(uint16_t *keys, const float *depth, int n, float 
     }
 }
 
-int imlib_draw_surface(image_t *dst_img, image_t *tex_img, const float *points, const float *uv,
-                       int w, int h, const float *view, float focal, const float *invalid, float max_jump,
-                       bool cull, bool clear) {
+// imlib_draw_surface(), inlined with antialias constant (below), so that drawing without
+// anti-aliasing isn't slowed down by it.
+static OMV_ATTR_ALWAYS_INLINE int imlib_draw_surface_aa(image_t *dst_img,
+                                                        image_t *tex_img,
+                                                        const float *points,
+                                                        const float *uv,
+                                                        int w,
+                                                        int h,
+                                                        const float *view,
+                                                        float focal,
+                                                        const float *invalid,
+                                                        float max_jump,
+                                                        bool cull,
+                                                        bool clear,
+                                                        bool antialias) {
     if ((w < 2) || (h < 2) || (((w - 1) * (h - 1)) > 0xFFFF)) {
         return -1;
     }
@@ -5544,8 +5556,8 @@ int imlib_draw_surface(image_t *dst_img, image_t *tex_img, const float *points, 
     // The points in the virtual camera (x, y in pixels, z in mm, 0 if not drawn), the
     // distance of each drawn cell, the order of the cells, the bucket counts, the cells.
     size_t size = (n * 3 * sizeof(float)) + (cells * sizeof(float)) + (cells * sizeof(uint32_t)) +
-                  (IMLIB_DRAW_3D_DEPTH_BUCKETS * sizeof(uint32_t)) + (cells * sizeof(uint16_t));
-    uint8_t *buf = uma_malloc(size, UMA_FAST | UMA_MAYBE);
+                  (IMLIB_DRAW_3D_DEPTH_BUCKETS * sizeof(uint32_t)) + (cells * sizeof(uint16_t)) + cells;
+    uint8_t *buf = uma_malloc(size, UMA_FAST | UMA_DTCM | UMA_MAYBE);
     if (!buf) {
         return -2;
     }
@@ -5555,12 +5567,20 @@ int imlib_draw_surface(image_t *dst_img, image_t *tex_img, const float *points, 
     uint32_t *order = (uint32_t *) (depth + cells);
     uint32_t *count = order + cells;
     uint16_t *keys = (uint16_t *) (count + IMLIB_DRAW_3D_DEPTH_BUCKETS);
+    // Per cell: bit 0 drawn, bit 1 clockwise on the screen (for anti-aliasing).
+    uint8_t *flags = (uint8_t *) (keys + cells);
+    if (antialias) {
+        memset(flags, 0, cells);
+    }
 
     // Transform and project the points.
     bool check = (invalid != NULL);
     float invalid_z = check ? *invalid : 0.0f;
     float cx = dst_img->w / 2.0f;
     float cy = dst_img->h / 2.0f;
+
+    // The box around the projected points, for the GPU (omv_gpu_begin).
+    float b_x0 = FLT_MAX, b_y0 = FLT_MAX, b_x1 = -FLT_MAX, b_y1 = -FLT_MAX;
 
     for (int i = 0; i < n; i++) {
         const float *p = points + (i * 3);
@@ -5575,6 +5595,10 @@ int imlib_draw_surface(image_t *dst_img, image_t *tex_img, const float *points, 
                 q[0] = cx + ((focal * x) / z);
                 q[1] = cy + ((focal * y) / z);
                 q[2] = z;
+                b_x0 = fminf(b_x0, q[0]);
+                b_y0 = fminf(b_y0, q[1]);
+                b_x1 = fmaxf(b_x1, q[0]);
+                b_y1 = fmaxf(b_y1, q[1]);
             }
         }
     }
@@ -5606,9 +5630,11 @@ int imlib_draw_surface(image_t *dst_img, image_t *tex_img, const float *points, 
             }
 
             // With cull, a cell seen from behind (mirrored on the screen) isn't drawn.
-            if (cull) {
+            float area = 0.0f;
+            if (cull || antialias) {
                 const float *pa = proj + (a * 3), *pb = proj + (b * 3), *pc = proj + (c * 3), *pd = proj + (d * 3);
-                if ((((pd[0] - pa[0]) * (pc[1] - pb[1])) - ((pd[1] - pa[1]) * (pc[0] - pb[0]))) <= 0.0f) {
+                area = ((pd[0] - pa[0]) * (pc[1] - pb[1])) - ((pd[1] - pa[1]) * (pc[0] - pb[0]));
+                if (cull && (area <= 0.0f)) {
                     continue;
                 }
             }
@@ -5618,12 +5644,16 @@ int imlib_draw_surface(image_t *dst_img, image_t *tex_img, const float *points, 
             z_max = fmaxf(z_max, z);
             depth[drawn] = z;
             keys[drawn++] = (y * (w - 1)) + x;
+            if (antialias) {
+                flags[(y * (w - 1)) + x] = 1 | ((area > 0.0f) << 1);
+            }
         }
     }
 
     imlib_draw_3d_sort(keys, depth, drawn, z_min, z_max, order, count);
 
-    if (omv_gpu_begin(dst_img, tex_img, clear)) {
+    float bounds[4] = { b_x0, b_y0, b_x1, b_y1 };
+    if (omv_gpu_begin(dst_img, tex_img, clear, antialias, bounds)) {
         uma_free(buf);
         return -1;
     }
@@ -5638,10 +5668,25 @@ int imlib_draw_surface(image_t *dst_img, image_t *tex_img, const float *points, 
         const float *ta = uv + (a * 2), *tb = uv + (b * 2);
         const float *tc = uv + (c * 2), *td = uv + (d * 2);
 
+        // A side is a silhouette (anti-aliased) if the cell next to it isn't drawn or faces
+        // the other way (a fold). The diagonal never is.
+        uint32_t right = 0, bottom = 0;
+        if (antialias) {
+            uint8_t f = flags[cell];
+            uint32_t top = (y == 0) || (flags[cell - (w - 1)] != f);
+            uint32_t left = (x == 0) || (flags[cell - 1] != f);
+            bottom = (y == (h - 2)) || (flags[cell + (w - 1)] != f);
+            right = (x == (w - 2)) || (flags[cell + 1] != f);
+            omv_gpu_set_aa(top | (left << 2));
+        }
+
         float xyz0[9] = { pa[0], pa[1], pa[2], pb[0], pb[1], pb[2], pc[0], pc[1], pc[2] };
         float uv0[6] = { ta[0], ta[1], tb[0], tb[1], tc[0], tc[1] };
         omv_gpu_draw_triangle(xyz0, uv0);
 
+        if (antialias) {
+            omv_gpu_set_aa(right | (bottom << 1));
+        }
         float xyz1[9] = { pb[0], pb[1], pb[2], pd[0], pd[1], pd[2], pc[0], pc[1], pc[2] };
         float uv1[6] = { tb[0], tb[1], td[0], td[1], tc[0], tc[1] };
         omv_gpu_draw_triangle(xyz1, uv1);
@@ -5650,6 +5695,15 @@ int imlib_draw_surface(image_t *dst_img, image_t *tex_img, const float *points, 
     int ret = omv_gpu_end();
     uma_free(buf);
     return ret ? -1 : 0;
+}
+
+int imlib_draw_surface(image_t *dst_img, image_t *tex_img, const float *points, const float *uv,
+                       int w, int h, const float *view, float focal, const float *invalid, float max_jump,
+                       bool cull, bool clear, bool antialias) {
+    if (antialias) {
+        return imlib_draw_surface_aa(dst_img, tex_img, points, uv, w, h, view, focal, invalid, max_jump, cull, clear, true);
+    }
+    return imlib_draw_surface_aa(dst_img, tex_img, points, uv, w, h, view, focal, invalid, max_jump, cull, clear, false);
 }
 
 // Cubes on a grid of their size are found by their grid position (x, y, z) in a hash table of
@@ -5669,8 +5723,45 @@ static bool imlib_draw_voxels_find(const int32_t *table, uint32_t mask, const in
     return false;
 }
 
-int imlib_draw_voxels(image_t *dst_img, const float *centers, int n, float size, const float *view,
-                      float focal, const float *values, const uint16_t *palette, bool clear) {
+// The edges of a cube's face on axis k, on side s (1 or -1), that are the cube's outline
+// (anti-aliased, bit j is the face's edge j): unless the face next to it is drawn, or another
+// cube on the grid (if pos isn't NULL) touches it, next to the face or next to and in front of
+// it. Out of the drawing loop, which it would slow down without anti-aliasing.
+static __attribute__((noinline)) uint32_t imlib_draw_voxels_outline(const float *eye, const float *p, float half, int k,
+                                                                    int s, const int32_t *pos, const int32_t *table,
+                                                                    uint32_t mask, const int32_t *grid) {
+    static const int8_t edge[4][2] = { { 2, -1 }, { 1, 1 }, { 2, 1 }, { 1, -1 } };
+    int a = (k + 1) % 3, bb = (k + 2) % 3;
+    uint32_t aa = 0;
+
+    for (int j = 0; j < 4; j++) {
+        int e = (edge[j][0] == 1) ? a : bb, dir = edge[j][1];
+        // The face next to this edge (on axis e, side dir) is drawn if the cube faces that way.
+        bool outline = (dir > 0) ? !(eye[e] > (p[e] + half)) : !(eye[e] < (p[e] - half));
+        if (outline && pos) {
+            int32_t d[3] = { pos[0], pos[1], pos[2] };
+            d[e] += dir;
+            outline = !imlib_draw_voxels_find(table, mask, grid, d[0], d[1], d[2]);
+            d[k] += s;
+            outline = outline && !imlib_draw_voxels_find(table, mask, grid, d[0], d[1], d[2]);
+        }
+        aa |= outline << j;
+    }
+    return aa;
+}
+
+// imlib_draw_voxels(), inlined with antialias constant (below), so that drawing without
+// anti-aliasing isn't slowed down by it.
+static OMV_ATTR_ALWAYS_INLINE int imlib_draw_voxels_aa(image_t *dst_img,
+                                                       const float *centers,
+                                                       int n,
+                                                       float size,
+                                                       const float *view,
+                                                       float focal,
+                                                       const float *values,
+                                                       const uint16_t *palette,
+                                                       bool clear,
+                                                       bool antialias) {
     if (n > 0xFFFF) {
         return -1;
     }
@@ -5679,7 +5770,7 @@ int imlib_draw_voxels(image_t *dst_img, const float *centers, int n, float size,
     // bucket counts, the cubes.
     size_t bytes = (n * sizeof(float)) + (n * sizeof(uint32_t)) + (IMLIB_DRAW_3D_DEPTH_BUCKETS * sizeof(uint32_t)) +
                    (n * sizeof(uint16_t));
-    uint8_t *buf = uma_malloc(bytes, UMA_FAST | UMA_MAYBE);
+    uint8_t *buf = uma_malloc(bytes, UMA_FAST | UMA_DTCM | UMA_MAYBE);
     if (!buf) {
         return -2;
     }
@@ -5702,11 +5793,19 @@ int imlib_draw_voxels(image_t *dst_img, const float *centers, int n, float size,
     }
 
     float z_min = FLT_MAX, z_max = 0.0f;
+    // The box around the drawn cubes' centers, for the GPU's bounds (below).
+    float lo0 = FLT_MAX, lo1 = FLT_MAX, lo2 = FLT_MAX, hi0 = -FLT_MAX, hi1 = -FLT_MAX, hi2 = -FLT_MAX;
     int drawn = 0;
     for (int i = 0; i < n; i++) {
         const float *p = centers + (i * 3);
         float z = (view[8] * p[0]) + (view[9] * p[1]) + (view[10] * p[2]) + view[11];
         if (z > (IMLIB_DRAW_3D_NEAR_MM + size)) {
+            lo0 = fminf(lo0, p[0]);
+            lo1 = fminf(lo1, p[1]);
+            lo2 = fminf(lo2, p[2]);
+            hi0 = fmaxf(hi0, p[0]);
+            hi1 = fmaxf(hi1, p[1]);
+            hi2 = fmaxf(hi2, p[2]);
             z_min = fminf(z_min, z);
             z_max = fmaxf(z_max, z);
             depth[drawn] = z;
@@ -5725,7 +5824,7 @@ int imlib_draw_voxels(image_t *dst_img, const float *centers, int n, float size,
         while (mask < (2u * drawn)) {
             mask = (mask << 1) | 1;
         }
-        grid = uma_malloc(((n * 3) + (mask + 1)) * sizeof(int32_t), UMA_FAST | UMA_MAYBE);
+        grid = uma_malloc(((n * 3) + (mask + 1)) * sizeof(int32_t), UMA_FAST | UMA_DTCM | UMA_MAYBE);
     }
 
     if (grid) {
@@ -5766,7 +5865,29 @@ int imlib_draw_voxels(image_t *dst_img, const float *centers, int n, float size,
         }
     }
 
-    if (omv_gpu_begin(dst_img, NULL, clear)) {
+    // The box around every cube's corners on the screen, for the GPU (omv_gpu_begin): the box
+    // around the centers in the virtual camera (x, y from the corners of the box around them,
+    // z exactly), corners at most r from their cube's center on each axis, and x / z and y / z
+    // largest and smallest at the corners of the box around those.
+    float r = half * 1.7320508f, z_lo = z_min - r, z_hi = z_max + r;
+    float bounds[4], *box = NULL;
+    if (drawn && (z_lo > IMLIB_DRAW_3D_NEAR_MM)) {
+        float lo[3] = { lo0, lo1, lo2 }, hi[3] = { hi0, hi1, hi2 };
+        float x_lo = view[3] - r, x_hi = view[3] + r, y_lo = view[7] - r, y_hi = view[7] + r;
+        for (int k = 0; k < 3; k++) {
+            x_lo += fminf(view[k] * lo[k], view[k] * hi[k]);
+            x_hi += fmaxf(view[k] * lo[k], view[k] * hi[k]);
+            y_lo += fminf(view[4 + k] * lo[k], view[4 + k] * hi[k]);
+            y_hi += fmaxf(view[4 + k] * lo[k], view[4 + k] * hi[k]);
+        }
+        bounds[0] = (dst_img->w / 2.0f) + (focal * fminf(x_lo / z_lo, x_lo / z_hi));
+        bounds[1] = (dst_img->h / 2.0f) + (focal * fminf(y_lo / z_lo, y_lo / z_hi));
+        bounds[2] = (dst_img->w / 2.0f) + (focal * fmaxf(x_hi / z_lo, x_hi / z_hi));
+        bounds[3] = (dst_img->h / 2.0f) + (focal * fmaxf(y_hi / z_lo, y_hi / z_hi));
+        box = bounds;
+    }
+
+    if (omv_gpu_begin(dst_img, NULL, clear, antialias, box)) {
         if (grid) {
             uma_free(grid);
         }
@@ -5826,6 +5947,10 @@ int imlib_draw_voxels(image_t *dst_img, const float *centers, int n, float size,
                 }
             }
             int a = (k + 1) % 3, bb = (k + 2) % 3;
+            if (antialias) {
+                omv_gpu_set_aa(imlib_draw_voxels_outline(eye, p, half, k, (s > 0.0f) ? 1 : -1, on ? pos : NULL,
+                                                         table, mask, grid));
+            }
             float q[8];
             for (int j = 0; j < 4; j++) {
                 float x = c[0] + (s * axis[k][0]) + (loop[j][0] * axis[a][0]) + (loop[j][1] * axis[bb][0]);
@@ -5846,5 +5971,13 @@ int imlib_draw_voxels(image_t *dst_img, const float *centers, int n, float size,
     }
     uma_free(buf);
     return ret ? -1 : 0;
+}
+
+int imlib_draw_voxels(image_t *dst_img, const float *centers, int n, float size, const float *view,
+                      float focal, const float *values, const uint16_t *palette, bool clear, bool antialias) {
+    if (antialias) {
+        return imlib_draw_voxels_aa(dst_img, centers, n, size, view, focal, values, palette, clear, true);
+    }
+    return imlib_draw_voxels_aa(dst_img, centers, n, size, view, focal, values, palette, clear, false);
 }
 #endif // OMV_GPU_3D_ENABLE

@@ -1448,15 +1448,17 @@ void imlib_draw_image(image_t *dst_img,
 // virtual camera, or if max_jump > 0, across depth steps (of the points' z) larger than
 // max_jump times their nearest point. With cull, cells seen from behind (mirrored on the screen,
 // for a grid of increasing x right and y down) aren't drawn, which is right for a closed surface.
+// With antialias, the surface's silhouette is anti-aliased.
 int imlib_draw_surface(image_t *dst_img, image_t *tex_img, const float *points, const float *uv,
                        int w, int h, const float *view, float focal, const float *invalid, float max_jump,
-                       bool cull, bool clear);
+                       bool cull, bool clear, bool antialias);
 // Draws n cubes of size mm (centers are x, y, z mm), back to front, the sides that face the
 // virtual camera, shaded by how much they face it. If values isn't NULL, each cube's value
 // (0 to 1) picks its color in palette (256 RGB565 colors), otherwise cubes are gray. Faces
 // between cubes that touch on a grid of their size (e.g. an occupancy grid's) aren't drawn.
+// With antialias, the cubes' outline is anti-aliased (not where cubes touch).
 int imlib_draw_voxels(image_t *dst_img, const float *centers, int n, float size, const float *view,
-                      float focal, const float *values, const uint16_t *palette, bool clear);
+                      float focal, const float *values, const uint16_t *palette, bool clear, bool antialias);
 #endif
 void imlib_flood_fill(image_t *img, int x, int y,
                       float seed_threshold, float floating_threshold,
