@@ -1306,6 +1306,19 @@ void omv_csi_stats_update(omv_csi_t *csi, uint32_t *r, uint32_t *g, uint32_t *b,
     omv_csi_stats_filter(stats, *r, *g, *b, ms);
 }
 
+bool omv_csi_stats_update_mean(omv_csi_t *csi, const float mean[3], uint32_t usable, uint32_t total, uint32_t ms) {
+    omv_csi_stats_t *stats = &csi->stats;
+
+    // Hold the averages when most of the image is clipped or dark, keeping the time base current.
+    if (usable == 0 || usable < total * OMV_CSI_STATS_MIN_USABLE) {
+        stats->last_ms = ms;
+        return false;
+    }
+
+    omv_csi_stats_filter(stats, OMV_MAX(mean[0], 1.0f), OMV_MAX(mean[1], 1.0f), OMV_MAX(mean[2], 1.0f), ms);
+    return true;
+}
+
 #if defined(OMV_CSI_STATS_IMAGE_ENABLE)
 static bool omv_csi_stats_invert(const float m[3][3], float inv[3][3]) {
     float c00 = m[1][1] * m[2][2] - m[1][2] * m[2][1];
@@ -1331,7 +1344,6 @@ static bool omv_csi_stats_invert(const float m[3][3], float inv[3][3]) {
 }
 
 bool omv_csi_stats_update_image(omv_csi_t *csi, const image_t *image, uint32_t ms) {
-    omv_csi_stats_t *stats = &csi->stats;
     const omv_csi_stats_xform_t *xform = &csi->stats_xform;
 
     if (image->pixfmt != PIXFORMAT_RGB565 || image->data == NULL || image->w == 0 || image->h == 0) {
@@ -1413,20 +1425,13 @@ bool omv_csi_stats_update_image(omv_csi_t *csi, const image_t *image, uint32_t m
     // The usable lanes of the mask are -1, so the sum is the negated count.
     usable = -usable;
 
-    // Hold the averages when most of the image is clipped or dark, keeping the time base current.
-    if (usable == 0 || usable < total * OMV_CSI_STATS_MIN_USABLE) {
-        stats->last_ms = ms;
-        return false;
-    }
-
     // The undo is linear, so it's applied once to the mean instead of to every pixel.
     float mean[3];
     for (int i = 0; i < 3; i++) {
-        mean[i] = (a[i][0] * sum[0] + a[i][1] * sum[1] + a[i][2] * sum[2]) / (usable * 256.0f) - bias[i];
+        mean[i] = (a[i][0] * sum[0] + a[i][1] * sum[1] + a[i][2] * sum[2]) / (OMV_MAX(usable, 1) * 256.0f) - bias[i];
     }
 
-    omv_csi_stats_filter(stats, OMV_MAX(mean[0], 1.0f), OMV_MAX(mean[1], 1.0f), OMV_MAX(mean[2], 1.0f), ms);
-    return true;
+    return omv_csi_stats_update_mean(csi, mean, usable, total, ms);
 }
 #endif // defined(OMV_CSI_STATS_IMAGE_ENABLE)
 

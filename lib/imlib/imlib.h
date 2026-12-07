@@ -124,6 +124,16 @@
 #define IMLIB_POLL_INTERVAL_CYC  (20UL * OMV_CYCLES_PER_MS)
 #endif
 
+// Quads of 2x2 pixels the ISP samples for the AWB stats.
+#ifndef IMLIB_ISP_STATS_QUADS
+#define IMLIB_ISP_STATS_QUADS    (65536)
+#endif
+
+// Gamma gain limit of the ISP's shadows, like the N6 ISP (63/16).
+#ifndef IMLIB_ISP_GAMMA_GAIN_MAX
+#define IMLIB_ISP_GAMMA_GAIN_MAX (63.0f / 16.0f)
+#endif
+
 extern uint32_t imlib_last_poll_cyc;
 
 #define imlib_poll_events()                                        \
@@ -395,9 +405,6 @@ extern const uint16_t ironbow_table[256];
 extern const uint16_t depth_table[256];
 extern const uint16_t evt_dark_table[256];
 extern const uint16_t evt_light_table[256];
-
-// Dynamic LUTs
-extern uint8_t gamma_table[256];
 
 //////////////////
 // Event Camera //
@@ -1232,12 +1239,32 @@ void imlib_fill_image_from_lepton(image_t *img, int w, int h, uint16_t *data, fl
                                   bool mirror, bool flip, bool transpose);
 
 // Bayer Image Processing
-void imlib_update_gamma_table(float brightness, float contrast, float gamma);
 pixformat_t imlib_bayer_shift(pixformat_t pixfmt, int x, int y, bool transpose);
 void imlib_debayer_ycbcr(image_t *src, rectangle_t *roi, int8_t *Y0, int8_t *CB, int8_t *CR);
 void imlib_debayer_line(int x_start, int x_end, int y_row, void *dst_row_ptr, pixformat_t pixfmt, image_t *src);
 void imlib_debayer_image(image_t *dst, image_t *src);
-void imlib_debayer_image_awb(image_t *dst, image_t *src, bool fast, float r_gain, float g_gain, float b_gain);
+
+typedef struct imlib_isp {
+    float gains[3];         // White balance gains, applied after the black level.
+    float ccm[3][3];        // Color correction matrix, applied after the gains to rgb565 only.
+    float offsets[3];       // Color correction offsets in 8-bit counts, added after the matrix.
+    float black_level[3];   // R, G, B black levels subtracted from the raw pixels.
+    uint8_t stats_clip;     // Raw pixels at or above this are clipped.
+    uint8_t stats_dark;     // Raw pixels below this are too dark.
+    int16_t gamma_gain[256];    // Q12 gamma gain of each luminance, set by imlib_isp_update_gamma().
+    uint8_t gamma[256];         // Grayscale luminance after the gamma, set by imlib_isp_update_gamma().
+} imlib_isp_t;
+
+// AWB stats of the raw pixels, before the black level.
+typedef struct imlib_isp_stats {
+    uint32_t sum[3];        // R, G, B sums of the usable quads (G holds both green pixels).
+    uint32_t all[3];        // R, G, B sums of all the sampled quads.
+    uint32_t usable;        // Quads with no clipped or dark pixel.
+    uint32_t total;         // Sampled quads.
+} imlib_isp_stats_t;
+
+void imlib_isp_update_gamma(imlib_isp_t *isp, float brightness, float contrast, float gamma);
+void imlib_debayer_image_isp(image_t *dst, image_t *src, const imlib_isp_t *isp, imlib_isp_stats_t *stats);
 
 // YUV Image Processing
 pixformat_t imlib_yuv_shift(pixformat_t pixfmt, int x);
