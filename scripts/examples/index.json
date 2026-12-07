@@ -105,6 +105,11 @@
       "exclude_sensors": ["None"]
     },
     {
+      "path": "03-Machine-Learning/03-PyTorch",
+      "boards": ["OPENMV_AE4"],
+      "sensors": ["*"]
+    },
+    {
       "path": "04-Barcodes",
       "boards": ["*"],
       "sensors": ["*"],
