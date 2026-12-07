@@ -306,7 +306,8 @@ static int set_framerate(omv_csi_t *csi, int framerate) {
     return omv_i2c_write_reg(csi->i2c, csi->slv_addr, OSC_CLK_DIV, 2, 0x08 | osc_div, 1);
 }
 
-static int set_brightness(omv_csi_t *csi, int level) {
+static int set_brightness(omv_csi_t *csi, float value) {
+    int level = fast_roundf(value);
     uint8_t ae_mean;
     // Simulate brightness levels by setting AE loop target mean.
     switch (level) {

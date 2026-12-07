@@ -477,38 +477,65 @@ static mp_obj_t py_csi_gainceiling(mp_obj_t self_in, mp_obj_t gainceiling) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_2(py_csi_gainceiling_obj, py_csi_gainceiling);
 
-static mp_obj_t py_csi_brightness(mp_obj_t self_in, mp_obj_t brightness) {
-    py_csi_obj_t *self = MP_OBJ_TO_PTR(self_in);
+static mp_obj_t py_csi_brightness(size_t n_args, const mp_obj_t *args) {
+    py_csi_obj_t *self = MP_OBJ_TO_PTR(args[0]);
 
-    if (omv_csi_set_brightness(self->csi, mp_obj_get_int(brightness)) != 0) {
+    if (n_args == 1) {
+        return mp_obj_new_float(self->csi->brightness);
+    }
+
+    if (omv_csi_set_brightness(self->csi, mp_obj_get_float(args[1])) != 0) {
         return mp_const_false;
     }
 
     return mp_const_true;
 }
-static MP_DEFINE_CONST_FUN_OBJ_2(py_csi_brightness_obj, py_csi_brightness);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(py_csi_brightness_obj, 1, 2, py_csi_brightness);
 
-static mp_obj_t py_csi_contrast(mp_obj_t self_in, mp_obj_t contrast) {
-    py_csi_obj_t *self = MP_OBJ_TO_PTR(self_in);
+static mp_obj_t py_csi_contrast(size_t n_args, const mp_obj_t *args) {
+    py_csi_obj_t *self = MP_OBJ_TO_PTR(args[0]);
 
-    if (omv_csi_set_contrast(self->csi, mp_obj_get_int(contrast)) != 0) {
+    if (n_args == 1) {
+        return mp_obj_new_float(self->csi->contrast);
+    }
+
+    if (omv_csi_set_contrast(self->csi, mp_obj_get_float(args[1])) != 0) {
         return mp_const_false;
     }
 
     return mp_const_true;
 }
-static MP_DEFINE_CONST_FUN_OBJ_2(py_csi_contrast_obj, py_csi_contrast);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(py_csi_contrast_obj, 1, 2, py_csi_contrast);
 
-static mp_obj_t py_csi_saturation(mp_obj_t self_in, mp_obj_t saturation) {
-    py_csi_obj_t *self = MP_OBJ_TO_PTR(self_in);
+static mp_obj_t py_csi_saturation(size_t n_args, const mp_obj_t *args) {
+    py_csi_obj_t *self = MP_OBJ_TO_PTR(args[0]);
 
-    if (omv_csi_set_saturation(self->csi, mp_obj_get_int(saturation)) != 0) {
+    if (n_args == 1) {
+        return mp_obj_new_float(self->csi->saturation);
+    }
+
+    if (omv_csi_set_saturation(self->csi, mp_obj_get_float(args[1])) != 0) {
         return mp_const_false;
     }
 
     return mp_const_true;
 }
-static MP_DEFINE_CONST_FUN_OBJ_2(py_csi_saturation_obj, py_csi_saturation);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(py_csi_saturation_obj, 1, 2, py_csi_saturation);
+
+static mp_obj_t py_csi_gamma(size_t n_args, const mp_obj_t *args) {
+    py_csi_obj_t *self = MP_OBJ_TO_PTR(args[0]);
+
+    if (n_args == 1) {
+        return mp_obj_new_float(self->csi->gamma);
+    }
+
+    if (omv_csi_set_gamma(self->csi, mp_obj_get_float(args[1])) != 0) {
+        return mp_const_false;
+    }
+
+    return mp_const_true;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(py_csi_gamma_obj, 1, 2, py_csi_gamma);
 
 static mp_obj_t py_csi_quality(mp_obj_t self_in, mp_obj_t qs) {
     py_csi_obj_t *self = MP_OBJ_TO_PTR(self_in);
@@ -1550,6 +1577,7 @@ static const mp_rom_map_elem_t py_csi_locals_dict_table[] = {
     { MP_ROM_QSTR(MP_QSTR_contrast),            MP_ROM_PTR(&py_csi_contrast_obj) },
     { MP_ROM_QSTR(MP_QSTR_brightness),          MP_ROM_PTR(&py_csi_brightness_obj) },
     { MP_ROM_QSTR(MP_QSTR_saturation),          MP_ROM_PTR(&py_csi_saturation_obj) },
+    { MP_ROM_QSTR(MP_QSTR_gamma),               MP_ROM_PTR(&py_csi_gamma_obj) },
     { MP_ROM_QSTR(MP_QSTR_quality),             MP_ROM_PTR(&py_csi_quality_obj) },
     { MP_ROM_QSTR(MP_QSTR_colorbar),            MP_ROM_PTR(&py_csi_colorbar_obj) },
     { MP_ROM_QSTR(MP_QSTR_auto_gain),           MP_ROM_PTR(&py_csi_auto_gain_obj) },

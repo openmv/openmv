@@ -121,6 +121,11 @@
 #define OMV_CSI_TOF_ENABLE      (0)
 #endif
 
+// Gamma of the ISP's tone curve after a reset.
+#ifndef OMV_CSI_GAMMA
+#define OMV_CSI_GAMMA           (2.2f)
+#endif
+
 typedef enum {
     OMV_CSI_ACTIVE_LOW  = 0,
     OMV_CSI_ACTIVE_HIGH = 1
@@ -549,6 +554,13 @@ typedef struct _omv_csi {
     bool detected;              // Set to true when the sensor is initialized.
     bool power_on;              // Set to true when the sensor is active.
 
+    // Image controls. The ISP of a raw sensor applies them in these units, while other sensors
+    // take their own levels for the first three.
+    float brightness;           // Offset as a fraction of full scale (0.0 default).
+    float contrast;             // Gain around mid-gray (1.0 default).
+    float saturation;           // Gain of the colors away from gray (1.0 default).
+    float gamma;                // Gamma of the ISP's tone curve (OMV_CSI_GAMMA default).
+
     omv_i2c_t *i2c;             // SCCB/I2C bus.
     framebuffer_t *fb;          // Frame buffer pointer
     omv_clk_t *clk;             // Clock controller.
@@ -604,9 +616,9 @@ typedef struct _omv_csi {
     int (*set_pixformat) (omv_csi_t *csi, pixformat_t pixformat);
     int (*set_framesize) (omv_csi_t *csi, omv_csi_framesize_t framesize);
     int (*set_framerate) (omv_csi_t *csi, int framerate);
-    int (*set_contrast) (omv_csi_t *csi, int level);
-    int (*set_brightness) (omv_csi_t *csi, int level);
-    int (*set_saturation) (omv_csi_t *csi, int level);
+    int (*set_contrast) (omv_csi_t *csi, float level);
+    int (*set_brightness) (omv_csi_t *csi, float level);
+    int (*set_saturation) (omv_csi_t *csi, float level);
     int (*set_gainceiling) (omv_csi_t *csi, omv_csi_gainceiling_t gainceiling);
     int (*set_quality) (omv_csi_t *csi, int quality);
     int (*set_colorbar) (omv_csi_t *csi, int enable);
@@ -630,6 +642,8 @@ typedef struct _omv_csi {
     // Returns the size of the sensor's frames, for frames larger than the image.
     size_t (*get_framebuffer_size) (omv_csi_t *csi);
     int (*isp_reset) (omv_csi_t *csi);
+    // Applies the image controls with the ISP, for raw sensors.
+    int (*isp_update) (omv_csi_t *csi);
 } omv_csi_t;
 
 // CSI array
@@ -711,14 +725,17 @@ bool omv_csi_get_cropped(omv_csi_t *csi);
 // Set window size.
 int omv_csi_set_windowing(omv_csi_t *csi, int x, int y, int w, int h);
 
-// Set the sensor contrast level (from -3 to +3).
-int omv_csi_set_contrast(omv_csi_t *csi, int level);
+// Set the contrast, as a gain around mid-gray for raw sensors or a sensor level (from -3 to +3).
+int omv_csi_set_contrast(omv_csi_t *csi, float level);
 
-// Set the sensor brightness level (from -3 to +3).
-int omv_csi_set_brightness(omv_csi_t *csi, int level);
+// Set the brightness, as an offset in fractions of full scale for raw sensors or a sensor level (from -3 to +3).
+int omv_csi_set_brightness(omv_csi_t *csi, float level);
 
-// Set the sensor saturation level (from -3 to +3).
-int omv_csi_set_saturation(omv_csi_t *csi, int level);
+// Set the saturation, as a gain of the colors for raw sensors or a sensor level (from -3 to +3).
+int omv_csi_set_saturation(omv_csi_t *csi, float level);
+
+// Set the gamma of the ISP's tone curve, for raw sensors.
+int omv_csi_set_gamma(omv_csi_t *csi, float gamma);
 
 // Set the sensor AGC gain ceiling.
 // Note: This function has no effect when AGC (Automatic Gain Control) is disabled.

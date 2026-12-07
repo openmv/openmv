@@ -298,7 +298,8 @@ static int set_framesize(omv_csi_t *csi, omv_csi_framesize_t framesize) {
     return ret;
 }
 
-static int set_contrast(omv_csi_t *csi, int level) {
+static int set_contrast(omv_csi_t *csi, float value) {
+    int level = fast_roundf(value);
     level += (NUM_CONTRAST_LEVELS / 2);
     if (level < 0 || level >= NUM_CONTRAST_LEVELS) {
         return -1;
@@ -307,7 +308,8 @@ static int set_contrast(omv_csi_t *csi, int level) {
     return omv_i2c_write_sccb(csi->i2c, csi->slv_addr, CONTRAST, contrast_regs[level][0]);
 }
 
-static int set_brightness(omv_csi_t *csi, int level) {
+static int set_brightness(omv_csi_t *csi, float value) {
+    int level = fast_roundf(value);
     int ret = 0;
     level += (NUM_BRIGHTNESS_LEVELS / 2);
     if (level < 0 || level >= NUM_BRIGHTNESS_LEVELS) {
@@ -319,7 +321,8 @@ static int set_brightness(omv_csi_t *csi, int level) {
     return ret;
 }
 
-static int set_saturation(omv_csi_t *csi, int level) {
+static int set_saturation(omv_csi_t *csi, float value) {
+    int level = fast_roundf(value);
     int ret = 0;
     level += (NUM_SATURATION_LEVELS / 2);
     if (level < 0 || level >= NUM_SATURATION_LEVELS) {
