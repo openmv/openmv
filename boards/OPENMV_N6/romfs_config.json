@@ -137,6 +137,18 @@
       "profile": "default"
     },
     {
+      "type": "tflite",
+      "path": "{TOP}/lib/models/nanoflownet_112x160.tflite",
+      "alignment": 32,
+      "profile": "default"
+    },
+    {
+      "type": "tflite",
+      "path": "{TOP}/lib/models/nanoflownet_s_112x160.tflite",
+      "alignment": 32,
+      "profile": "default"
+    },
+    {
       "type": "data",
       "path": "{TOP}/lib/models/vl53l9cx_calib.json"
     },
