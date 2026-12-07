@@ -188,6 +188,8 @@ typedef struct vl53l9cx_state {
     vl53l9_context_t context;
     uint16_t exposure_ms;
     uint32_t framerate;
+    // The frame period the sensor was configured with.
+    uint32_t period_us;
     uint32_t planes;
     uint16_t dss_spads[VL53L9CX_DSS_INDEXES];
     int32_t min_mm;
@@ -446,8 +448,12 @@ static void get_view(omv_csi_t *csi, vl53l9cx_view_t *view) {
     view->h = csi->transpose ? csi->fb->u : csi->fb->v;
 }
 
-// Waits for an FSM state, releasing the frames the sensor holds meanwhile.
+// Waits for an FSM state, releasing the frames the sensor holds meanwhile. A stop
+// takes effect at the end of the frame period, so this waits up to 2 of them.
 static int wait_state(omv_csi_t *csi, uint8_t fsm) {
+    vl53l9cx_state_t *state = csi->priv;
+    mp_uint_t timeout_ms = IM_MAX((uint32_t) VL53L9CX_STATE_TIMEOUT_MS, (2 * state->period_us) / 1000);
+
     for (mp_uint_t tick_start = mp_hal_ticks_ms(); ; mp_event_handle_nowait()) {
         vl53l9_status_t status;
         uint8_t ready = 0;
@@ -456,7 +462,7 @@ static int wait_state(omv_csi_t *csi, uint8_t fsm) {
             return -1;
         } else if (status.fsm == fsm) {
             return 0;
-        } else if ((mp_hal_ticks_ms() - tick_start) > VL53L9CX_STATE_TIMEOUT_MS) {
+        } else if ((mp_hal_ticks_ms() - tick_start) > timeout_ms) {
             return -1;
         }
 
@@ -787,7 +793,8 @@ static int vl53l9cx_config(omv_csi_t *csi) {
     }
 
     // The frame period only applies when free running.
-    if (state->trigger_mode == OMV_CSI_TRIGGER_OFF && vl53l9_set_frame_period(csi, frame_period_us(csi)) != 0) {
+    state->period_us = frame_period_us(csi);
+    if (state->trigger_mode == OMV_CSI_TRIGGER_OFF && vl53l9_set_frame_period(csi, state->period_us) != 0) {
         return -1;
     }
 
@@ -1205,13 +1212,16 @@ static int reset(omv_csi_t *csi) {
     #endif
 
     // Clear the state, but keep whether the sensor is booted, which
-    // decides if it needs a power cycle below, and the lens' offset.
+    // decides if it needs a power cycle below, its frame period, which
+    // stopping it below waits for, and the lens' offset.
     bool booted = state->booted;
+    uint32_t period_us = state->period_us;
     bool lens_read = state->lens_read;
     float lens_x = state->lens_x;
     float lens_y = state->lens_y;
     memset(state, 0, sizeof(vl53l9cx_state_t));
     state->booted = booted;
+    state->period_us = period_us;
     state->lens_read = lens_read;
     state->lens_x = lens_x;
     state->lens_y = lens_y;
