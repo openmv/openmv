@@ -105,6 +105,8 @@ typedef struct _omv_i3c_frame {
         DMA_HandleTypeDef dma_descr_rx;                   \
         uint32_t *dma_ctrl;                               \
         uint8_t *dma_tx;                                  \
+        uint32_t scl_high_min_ns;                         \
+        uint32_t scl_high_max_ns;                         \
         LL_I3C_CtrlBusConfTypeDef daa_timing;             \
         I3C_DeviceConfTypeDef dyn_devs[OMV_I3C_MAX_DEVS]; \
         uint32_t dyn_count;                               \
