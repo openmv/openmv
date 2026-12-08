@@ -561,12 +561,23 @@ static void omv_i3c_reset(omv_i3c_t *i3c) {
     // otherwise fire forever.
     WRITE_REG(instance->IER, READ_REG(instance->IER) & I3C_IER_IBIIE);
     i3c->descr->XferISR = NULL;
+
+    // After a read the target ended early, the controller fails every frame
+    // with a control FIFO overrun until it's restarted.
+    LL_I3C_Disable(instance);
+    LL_I3C_Enable(instance);
 }
 
 void HAL_I3C_CtrlMultipleXferCpltCallback(I3C_HandleTypeDef *descr) {
     omv_i3c_t *i3c = omv_i3c_descr_get(descr);
     if (i3c) {
-        omv_i3c_callback(i3c, false);
+        // The HAL completes a read the target ended early like any other,
+        // leaving the rest of the buffer stale.
+        bool early = descr->Instance->SR & I3C_SR_ABT;
+        if (early) {
+            omv_i3c_reset(i3c);
+        }
+        omv_i3c_callback(i3c, early);
     }
 }
 
