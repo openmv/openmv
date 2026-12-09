@@ -350,6 +350,8 @@ typedef enum {
     // Internal requests, not exported to Python.
     OMV_CSI_IOCTL_UPDATE_AGC_AEC                  = 0xF00,
     OMV_CSI_IOCTL_SOFT_TRIGGER                    = 0xF01,
+    // Fails unless the sensor applies the AWB gains itself.
+    OMV_CSI_IOCTL_SET_AWB_GAINS                   = 0xF02,
 } omv_csi_ioctl_t;
 
 typedef struct {
@@ -369,6 +371,7 @@ typedef union {
         uint32_t gr;
         uint32_t b;
     } rgb_stats;
+    float awb_gains[3];
 } omv_csi_ioctl_arg_t;
 
 // Planes of the time-of-flight sensors, which have the same units on every

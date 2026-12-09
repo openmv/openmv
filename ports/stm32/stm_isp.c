@@ -213,6 +213,15 @@ float stm_isp_update_awb(omv_csi_t *csi, uint32_t pipe) {
     stm_isp_set_xform_gains(csi, multi, shift);
     #endif
 
+    // A sensor that compresses its highlights needs the gains before the curve, so it applies them itself.
+    omv_csi_ioctl_arg_t arg = { .awb_gains = { gain[0], gain[1], gain[2] } };
+    if (csi->ioctl && omv_csi_ioctl(csi, OMV_CSI_IOCTL_SET_AWB_GAINS, &arg) == 0) {
+        for (int i = 0; i < 3; i++) {
+            multi[i] = 128;
+            shift[i] = 0;
+        }
+    }
+
     // Configure RGB exposure settings.
     DCMIPP_ExposureConfTypeDef expcfg = {
         .ShiftRed = shift[0],
