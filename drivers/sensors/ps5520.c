@@ -99,7 +99,6 @@
 
 #define PS5520_L_TARGET         (80)
 #define PS5520_L_AGC_DIFF_MIN   (4)
-#define PS5520_L_AGC_DIFF_DIV   (10)
 #define PS5520_L_AGC_MAX_STEP   (4)
 #define PS5520_L_FAST_THRESH    (60)
 #define PS5520_L_EMA_DIV        (8)
@@ -1683,14 +1682,19 @@ static int update_ltm_backlight(omv_csi_t *csi, int32_t aec_exposure) {
 static int update_agc_aec(omv_csi_t *csi, int luminance) {
     ps5520_state_t *ps5520 = csi->priv;
     int ret = 0;
+    int diff_now = PS5520_L_TARGET - luminance;
 
     // EMA-smooth luminance to absorb scene-noise outdoors.
-    ps5520->luminance_ema = (ps5520->luminance_ema * (PS5520_L_EMA_DIV - 1) + luminance) / PS5520_L_EMA_DIV;
+    ps5520->luminance_ema = (ps5520->luminance_ema * (PS5520_L_EMA_DIV - 1) + luminance +
+                             PS5520_L_EMA_DIV / 2) / PS5520_L_EMA_DIV;
     luminance = ps5520->luminance_ema;
     int diff = PS5520_L_TARGET - luminance;
 
-    // Dead zone: ignore small luminance deviations.
-    if (abs(diff) > PS5520_L_AGC_DIFF_MIN) {
+    // Dead zone: ignore small luminance deviations, but lower the gain if it's too bright at all, as
+    // several gains have the same luminance and the lowest clips less. Don't overshoot as the EMA lags.
+    bool adjust = abs(diff) > PS5520_L_AGC_DIFF_MIN || (diff < 0 && ps5520->agc_gain > PS5520_MIN_GAIN_IDX);
+
+    if (adjust && (diff > 0) == (diff_now > 0)) {
         // If exposure and gain are both floored and scene is still too
         // bright, skip the adjustment — nothing can change and redundant
         // I2C writes may cause sensor glitches.
@@ -1773,11 +1777,9 @@ static int update_agc_aec(omv_csi_t *csi, int luminance) {
 
             ret |= update_ltm_backlight(csi, ps5520->aec_exposure);
         } else if (ps5520->enable_agc) {
-            int32_t gain_step = diff / PS5520_L_AGC_DIFF_DIV;
-            int32_t max_gain_step = (abs(diff) >= PS5520_L_FAST_THRESH) ? PS5520_L_AGC_MAX_STEP : 1;
+            int32_t gain_step = (abs(diff) >= PS5520_L_FAST_THRESH) ? PS5520_L_AGC_MAX_STEP : 1;
             int ltm_brightness = get_ltm_val(ps5520->agc_gain) & 0x0F;
-            gain_step = IM_CLAMP(gain_step, -max_gain_step, max_gain_step);
-            ps5520->agc_gain += gain_step;
+            ps5520->agc_gain += diff > 0 ? gain_step : -gain_step;
 
             // Offset the change in the LTM brightness, as it makes the image flicker.
             ltm_brightness -= get_ltm_val(ps5520->agc_gain) & 0x0F;
