@@ -1303,6 +1303,12 @@ static const py_csi_ioctl_desc_t py_csi_ioctl_table[] = {
     { OMV_CSI_IOCTL_TOF_SET_FILTER,             1, 1, "i",  "",   NULL, NULL },
     { OMV_CSI_IOCTL_TOF_GET_FILTER,             0, 0, "",   "i",  NULL, NULL },
     #endif // (OMV_CSI_TOF_ENABLE == 1)
+
+    #if (OMV_PS5520_ENABLE == 1)
+    // PixArt PS5520.
+    { OMV_CSI_IOCTL_PS5520_SET_LTM_ENABLE,      1, 1, "i",  "",   NULL, NULL },
+    { OMV_CSI_IOCTL_PS5520_GET_LTM_ENABLE,      0, 0, "",   "b",  NULL, NULL },
+    #endif // (OMV_PS5520_ENABLE == 1)
 };
 
 static const py_csi_ioctl_desc_t *py_csi_ioctl_find(int request) {
@@ -1791,6 +1797,11 @@ static const mp_rom_map_elem_t globals_dict_table[] = {
     { MP_ROM_QSTR(MP_QSTR_BOSON_SPOT_METER_CELSIUS),              MP_ROM_INT(OMV_CSI_BOSON_SPOT_METER_CELSIUS) },
     { MP_ROM_QSTR(MP_QSTR_BOSON_SPOT_METER_FAHRENHEIT),           MP_ROM_INT(OMV_CSI_BOSON_SPOT_METER_FAHRENHEIT) },
     { MP_ROM_QSTR(MP_QSTR_BOSON_SPOT_METER_KELVIN),               MP_ROM_INT(OMV_CSI_BOSON_SPOT_METER_KELVIN) },
+    #endif
+
+    #if (OMV_PS5520_ENABLE == 1)
+    { MP_ROM_QSTR(MP_QSTR_IOCTL_PS5520_SET_LTM_ENABLE),      MP_ROM_INT(OMV_CSI_IOCTL_PS5520_SET_LTM_ENABLE) },
+    { MP_ROM_QSTR(MP_QSTR_IOCTL_PS5520_GET_LTM_ENABLE),      MP_ROM_INT(OMV_CSI_IOCTL_PS5520_GET_LTM_ENABLE) },
     #endif
 
     #if (OMV_CSI_TOF_ENABLE == 1)
