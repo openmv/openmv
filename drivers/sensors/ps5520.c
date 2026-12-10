@@ -106,6 +106,7 @@
 #define PS5520_AEC_DAMP_FAST    (2)
 #define PS5520_AEC_DAMP_SLOW    (4)
 #define PS5520_LTM_DEFAULT      (0x88)
+#define PS5520_LTM_GAIN_STEPS   (3) // Gain steps per LTM brightness step.
 #define PS5520_BACKLIGHT_DEFAULT (0x23)
 
 typedef struct ps5520_state {
@@ -1603,8 +1604,7 @@ static const ltm_tbl_t ps5520_ltm_tbl[] = {
     {  512, 0x22 }, // 32x:    c=2, b=2
 };
 
-static int update_ltm(omv_csi_t *csi, int agc_gain) {
-    ps5520_state_t *ps5520 = csi->priv;
+static uint8_t get_ltm_val(int agc_gain) {
     uint32_t gain = PS5520_GAIN(agc_gain);
     uint8_t ltm_val = ps5520_ltm_tbl[0].ltm_val;
 
@@ -1616,11 +1616,21 @@ static int update_ltm(omv_csi_t *csi, int agc_gain) {
         }
     }
 
+    return ltm_val;
+}
+
+static int update_ltm(omv_csi_t *csi, int agc_gain) {
+    ps5520_state_t *ps5520 = csi->priv;
+    uint8_t ltm_val = get_ltm_val(agc_gain);
+
     if (ltm_val == ps5520->ltm_val_cur) {
         return 0;
     }
 
     ps5520->ltm_val_cur = ltm_val;
+
+    // The LTM changes a frame sooner than the gain does.
+    mp_hal_delay_ms(35 * ps5520->g_div);
 
     int ret = omv_i2c_write_reg(csi->i2c, csi->slv_addr, REG_BANK, 1, BANK_LTM, 1);
     ret |= omv_i2c_write_reg(csi->i2c, csi->slv_addr, CMD_LTM, 1, ltm_val, 1);
@@ -1765,8 +1775,13 @@ static int update_agc_aec(omv_csi_t *csi, int luminance) {
         } else if (ps5520->enable_agc) {
             int32_t gain_step = diff / PS5520_L_AGC_DIFF_DIV;
             int32_t max_gain_step = (abs(diff) >= PS5520_L_FAST_THRESH) ? PS5520_L_AGC_MAX_STEP : 1;
+            int ltm_brightness = get_ltm_val(ps5520->agc_gain) & 0x0F;
             gain_step = IM_CLAMP(gain_step, -max_gain_step, max_gain_step);
             ps5520->agc_gain += gain_step;
+
+            // Offset the change in the LTM brightness, as it makes the image flicker.
+            ltm_brightness -= get_ltm_val(ps5520->agc_gain) & 0x0F;
+            ps5520->agc_gain += ltm_brightness * PS5520_LTM_GAIN_STEPS;
             ps5520->agc_gain = IM_CLAMP(ps5520->agc_gain, PS5520_MIN_GAIN_IDX, ps5520->agc_gain_ceiling);
 
             ret |= omv_i2c_write_reg(csi->i2c, csi->slv_addr, CMD_GAIN_IDX, 1, ps5520->agc_gain, 1);
