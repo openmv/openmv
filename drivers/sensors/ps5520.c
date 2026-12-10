@@ -62,10 +62,13 @@
 #define R_ISP_TESTMODE          (0x92)
 #define SENSOR_UPDATE           (0x09)
 #define BANK_LTM                (0x06)
+#define CMD_LTM_MODE            (0x98)
 #define CMD_LTM_BACKLIGHT       (0x99)
 #define CMD_LTM                 (0x9A)
 #define CMD_LTM_UPD             (0xF1)
 #define LTM_UPD_EN              (0x01)
+#define LTM_MODE_OFF            (0x04)
+#define LTM_MODE_ON             (0x05)
 
 #define PIX_CLK                 (160000000L)
 
@@ -98,6 +101,7 @@
 #define PS5520_DEF_EXP_CEILING  (VTS_5M_30 - 3)
 
 #define PS5520_L_TARGET         (75)
+#define PS5520_L_TARGET_LINEAR  (50) // Without the LTM.
 #define PS5520_L_AGC_DIFF_MIN   (4)
 #define PS5520_L_AGC_MAX_STEP   (4)
 #define PS5520_L_FAST_THRESH    (60)
@@ -117,6 +121,7 @@ typedef struct ps5520_state {
     int32_t aec_exposure_ceiling;
     int g_div;
     int luminance_ema;
+    bool ltm_enabled;
     uint8_t ltm_val_cur;
     uint8_t backlight_cur;
 } ps5520_state_t;
@@ -1179,6 +1184,7 @@ static exp_tbl_t gu16ExpTbl[] = {
 
 static int write_registers(omv_csi_t *csi, const uint8_t(*regs)[2]);
 static int get_exposure_us(omv_csi_t *csi, int *exposure_us);
+static int set_ltm_enable(omv_csi_t *csi, bool enable);
 static int update_ltm(omv_csi_t *csi, int agc_gain);
 static int update_ltm_backlight(omv_csi_t *csi, int32_t aec_exposure);
 
@@ -1209,6 +1215,7 @@ static int reset(omv_csi_t *csi) {
 
     ps5520->g_div = 1;
     ps5520->luminance_ema = PS5520_L_TARGET;
+    ps5520->ltm_enabled = true;
     ps5520->ltm_val_cur = PS5520_LTM_DEFAULT;
     ps5520->backlight_cur = PS5520_BACKLIGHT_DEFAULT;
 
@@ -1309,6 +1316,7 @@ static int set_pixformat(omv_csi_t *csi, pixformat_t pixformat) {
 }
 
 static int set_framesize(omv_csi_t *csi, omv_csi_framesize_t framesize) {
+    ps5520_state_t *ps5520 = csi->priv;
     uint32_t w = csi->resolution[framesize][0];
     uint32_t h = csi->resolution[framesize][1];
 
@@ -1326,6 +1334,7 @@ static int set_framesize(omv_csi_t *csi, omv_csi_framesize_t framesize) {
         csi->src_h = SENSOR_HEIGHT;
         ret |= write_registers(csi, sw_reset_regs);
         ret |= write_registers(csi, res_2592x1944_regs);
+        ret |= set_ltm_enable(csi, ps5520->ltm_enabled);
         return ret;
     }
     csi->src_w = w;
@@ -1362,6 +1371,7 @@ static int set_framesize(omv_csi_t *csi, omv_csi_framesize_t framesize) {
 
     // Set resolution
     ret |= write_registers(csi, regs);
+    ret |= set_ltm_enable(csi, ps5520->ltm_enabled);
     return ret;
 }
 
@@ -1618,11 +1628,22 @@ static uint8_t get_ltm_val(int agc_gain) {
     return ltm_val;
 }
 
+static int set_ltm_enable(omv_csi_t *csi, bool enable) {
+    ps5520_state_t *ps5520 = csi->priv;
+    ps5520->ltm_enabled = enable;
+
+    int ret = omv_i2c_write_reg(csi->i2c, csi->slv_addr, REG_BANK, 1, BANK_LTM, 1);
+    ret |= omv_i2c_write_reg(csi->i2c, csi->slv_addr, CMD_LTM_MODE, 1, enable ? LTM_MODE_ON : LTM_MODE_OFF, 1);
+    ret |= omv_i2c_write_reg(csi->i2c, csi->slv_addr, CMD_LTM_UPD, 1, LTM_UPD_EN, 1);
+    ret |= omv_i2c_write_reg(csi->i2c, csi->slv_addr, REG_BANK, 1, 0x01, 1);
+    return ret;
+}
+
 static int update_ltm(omv_csi_t *csi, int agc_gain) {
     ps5520_state_t *ps5520 = csi->priv;
     uint8_t ltm_val = get_ltm_val(agc_gain);
 
-    if (ltm_val == ps5520->ltm_val_cur) {
+    if (!ps5520->ltm_enabled || ltm_val == ps5520->ltm_val_cur) {
         return 0;
     }
 
@@ -1682,13 +1703,14 @@ static int update_ltm_backlight(omv_csi_t *csi, int32_t aec_exposure) {
 static int update_agc_aec(omv_csi_t *csi, int luminance) {
     ps5520_state_t *ps5520 = csi->priv;
     int ret = 0;
-    int diff_now = PS5520_L_TARGET - luminance;
+    int target = ps5520->ltm_enabled ? PS5520_L_TARGET : PS5520_L_TARGET_LINEAR;
+    int diff_now = target - luminance;
 
     // EMA-smooth luminance to absorb scene-noise outdoors.
     ps5520->luminance_ema = (ps5520->luminance_ema * (PS5520_L_EMA_DIV - 1) + luminance +
                              PS5520_L_EMA_DIV / 2) / PS5520_L_EMA_DIV;
     luminance = ps5520->luminance_ema;
-    int diff = PS5520_L_TARGET - luminance;
+    int diff = target - luminance;
 
     // Dead zone: ignore small luminance deviations, but lower the gain if it's too bright at all, as
     // several gains have the same luminance and the lowest clips less. Don't overshoot as the EMA lags.
@@ -1713,11 +1735,11 @@ static int update_agc_aec(omv_csi_t *csi, int luminance) {
             bool flg_stall = 0;
             int32_t exposure_line;
 
-            // Geometric convergence toward current_exp * L_TARGET / luminance.
+            // Geometric convergence toward current_exp * target / luminance.
             int32_t target_exp = ps5520->aec_exposure_ceiling;
 
             if (luminance > 0) {
-                target_exp = (int32_t) ((int64_t) ps5520->aec_exposure * PS5520_L_TARGET / luminance);
+                target_exp = (int32_t) ((int64_t) ps5520->aec_exposure * target / luminance);
             }
 
             target_exp = IM_CLAMP(target_exp, PS5520_MIN_INT, ps5520->aec_exposure_ceiling);
@@ -1778,12 +1800,14 @@ static int update_agc_aec(omv_csi_t *csi, int luminance) {
             ret |= update_ltm_backlight(csi, ps5520->aec_exposure);
         } else if (ps5520->enable_agc) {
             int32_t gain_step = (abs(diff) >= PS5520_L_FAST_THRESH) ? PS5520_L_AGC_MAX_STEP : 1;
-            int ltm_brightness = get_ltm_val(ps5520->agc_gain) & 0x0F;
+            int old_brightness = get_ltm_val(ps5520->agc_gain) & 0x0F;
             ps5520->agc_gain += diff > 0 ? gain_step : -gain_step;
 
             // Offset the change in the LTM brightness, as it makes the image flicker.
-            ltm_brightness -= get_ltm_val(ps5520->agc_gain) & 0x0F;
-            ps5520->agc_gain += ltm_brightness * PS5520_LTM_GAIN_STEPS;
+            int new_brightness = get_ltm_val(ps5520->agc_gain) & 0x0F;
+            if (ps5520->ltm_enabled) {
+                ps5520->agc_gain += (old_brightness - new_brightness) * PS5520_LTM_GAIN_STEPS;
+            }
             ps5520->agc_gain = IM_CLAMP(ps5520->agc_gain, PS5520_MIN_GAIN_IDX, ps5520->agc_gain_ceiling);
 
             ret |= omv_i2c_write_reg(csi->i2c, csi->slv_addr, CMD_GAIN_IDX, 1, ps5520->agc_gain, 1);
@@ -1796,12 +1820,20 @@ static int update_agc_aec(omv_csi_t *csi, int luminance) {
 }
 
 static int ioctl(omv_csi_t *csi, int request, void *arg) {
+    ps5520_state_t *ps5520 = csi->priv;
     omv_csi_ioctl_arg_t *a = arg;
     int ret = 0;
 
     switch (request) {
         case OMV_CSI_IOCTL_UPDATE_AGC_AEC:
             ret = update_agc_aec(csi, a->ivalue);
+            break;
+        case OMV_CSI_IOCTL_PS5520_SET_LTM_ENABLE:
+            ret = set_ltm_enable(csi, a->ivalue);
+            ret |= update_ltm(csi, ps5520->agc_gain);
+            break;
+        case OMV_CSI_IOCTL_PS5520_GET_LTM_ENABLE:
+            a->ivalue = ps5520->ltm_enabled;
             break;
         default:
             ret = -1;
