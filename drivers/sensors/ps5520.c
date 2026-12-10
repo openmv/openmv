@@ -97,7 +97,7 @@
 #define PS5520_DEF_EXP          (VTS_5M_30 - 3)
 #define PS5520_DEF_EXP_CEILING  (VTS_5M_30 - 3)
 
-#define PS5520_L_TARGET         (80)
+#define PS5520_L_TARGET         (75)
 #define PS5520_L_AGC_DIFF_MIN   (4)
 #define PS5520_L_AGC_MAX_STEP   (4)
 #define PS5520_L_FAST_THRESH    (60)
