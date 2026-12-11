@@ -28,6 +28,7 @@
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 import errno
 import math
+import os
 import time
 from ml import Model
 from micropython import const
@@ -45,6 +46,11 @@ except (ImportError, AttributeError):
 
 try:
     import csi
+except (ImportError, AttributeError):
+    pass
+
+try:
+    import image
 except (ImportError, AttributeError):
     pass
 
@@ -132,6 +138,9 @@ _DEPTH_LOG_MAX = const(10000)
 _DEPTH_SLOPE = const(8)
 # The thermal model's smallest temperature std, in Celsius.
 _THERMAL_MIN_STD = 0.5
+# The optical flow model's error output s gives the expected error per cell, in pixels:
+# b = _FLOW_MIN_ERROR + log(1 + exp(s)).
+_FLOW_MIN_ERROR = 0.1
 
 
 def _tof_files(tof, model, calibration):
@@ -339,3 +348,138 @@ class ThermalSR(_ConvexSR):
         k = 1 / (4 * max(np.std(temps), _THERMAL_MIN_STD))
         self.features[0, :, :, 0] = np.clip((temps - np.mean(temps)) * k, -1, 1)
         return self.features
+
+
+class OpticalFlow:
+    # Dense optical flow between consecutive frames with NanoFlowNet: 160x112 GRAYSCALE frames,
+    # flow per 4x4 pixel cell (40x28).
+    # flow() returns a (h, w, 2) field of (dx, dy) in pixels. Models with an error output (one
+    # channel) also give their confidence (conf), one value per flow cell, higher is more
+    # reliable: cells whose predicted error is over max_error pixels are below min_conf, which
+    # is what draw_flow() takes as min_confidence. The outputs are told apart by their channels
+    # (flow 2, error 1), not their order. The model defaults to one in ROMFS. width and height
+    # are the frames the model takes, as one input with both frames per pixel, or (faster to
+    # fill) as two inputs, the previous and the current frame. Every buffer is allocated once,
+    # so frames don't trigger the GC.
+    def __init__(self, model=None, max_error=1.0):
+        if model is None:
+            model = self._default_model()
+        try:
+            self.model = Model(model)
+        except OSError as e:
+            _missing(e, "Model", model, "model")
+        shapes = self.model.input_shape
+        _, self.height, self.width, c = shapes[0]
+        self.separate = len(shapes) == 2  # one input per frame
+        if self.separate:
+            if tuple(shapes[1]) != tuple(shapes[0]) or c != 1:
+                raise ValueError("Expected two inputs of the same gray frame size")
+        elif c != 2:
+            raise ValueError("Expected a model input of two gray frames")
+        self.pixformat = image.GRAYSCALE
+        # The model's int8 inputs must be (pixel - 128) (to_ndarray("b")): a scale of 1/128 with
+        # zero point 0.
+        for scale, zero in zip(self.model.input_scale, self.model.input_zero_point):
+            if abs(scale * 128 - 1) > 0.01 or zero != 0:
+                raise ValueError("Expected an int8 input of (pixel - 128)")
+
+        # One frame buffer: it holds the previous frame until the current one replaces it while
+        # the inputs are filled, so it holds the previous frame again for the next call.
+        self.frame = bytearray(self.width * self.height)
+        self.view = np.frombuffer(self.frame, dtype=np.int8)
+        self.img = None  # the current frame, during predict()
+        self.started = False  # a frame has been kept
+        self.inputs = None  # (tensor view, frame view) pairs per frame, set on the first predict()
+
+        # Outputs, told apart by their channels: the flow (2) and, if any, the error (1).
+        shapes = self.model.output_shape
+        self.i_flow = [i for i, s in enumerate(shapes) if s[-1] == 2][0]
+        err = [i for i, s in enumerate(shapes) if s[-1] == 1]
+        _, fh, fw, _ = shapes[self.i_flow]
+        self.out = np.zeros((1, fh, fw, 2), dtype=np.float)
+        self.field = self.out[0]
+        self.out_scale = self.model.output_scale[self.i_flow]
+        self.out_zero = self.model.output_zero_point[self.i_flow]
+
+        # The confidence, (fh, fw), or None for a model without it. The predicted error is a
+        # monotonic function of the error output s, so the confidence is -s and the threshold
+        # for max_error is worked out once here.
+        self.conf = None
+        self.min_conf = 0.0
+        if err:
+            self.i_err = err[0]
+            self.conf = np.zeros((fh, fw), dtype=np.float)
+            self.conf_zero = self.model.output_zero_point[self.i_err]
+            self.conf_scale = -self.model.output_scale[self.i_err]
+            if max_error <= _FLOW_MIN_ERROR:
+                raise ValueError("Expected max_error over 0.1")
+            self.min_conf = -math.log(math.exp(max_error - _FLOW_MIN_ERROR) - 1)
+
+        # Bound once, as they're passed to predict() every frame.
+        self._fill = [self._fill_previous, self._fill_current] if self.separate else [self._fill_input]
+        self._dequantize = self._dequantize_output
+
+    @staticmethod
+    def _default_model():
+        for name in ("nanoflownet_112x160", "nanoflownet_s_112x160"):
+            path = "/rom/%s.tflite" % name
+            try:
+                os.stat(path)
+                return path
+            except OSError:
+                pass
+        raise OSError(errno.ENOENT, "No optical flow model in /rom, update the ROMFS or pass model=<path>")
+
+    def _fill_previous(self, buf, shape, dtype):
+        # Two-input models: the previous frame into input 0 (a plain copy).
+        buf[:] = self.frame
+
+    def _fill_current(self, buf, shape, dtype):
+        # Two-input models: the current frame into input 1, then kept for the next call.
+        self.img.to_ndarray("b", buffer=buf)
+        self.frame[:] = buf
+
+    def _fill_input(self, buf, shape, dtype):
+        # Single-input models: writes the frames into the int8 input tensor, per pixel the
+        # previous frame then the current one. The previous frame is copied out of the buffer
+        # before the current one is converted into it. The tensor stays at the same address, so
+        # its views are made once.
+        if self.inputs is None:
+            t = np.frombuffer(buf, dtype=np.int8)
+            self.inputs = (t[0::2], t[1::2])
+        self.inputs[0][:] = self.view
+        self.img.to_ndarray("b", buffer=self.frame)
+        self.inputs[1][:] = self.view
+
+    def _dequantize_output(self, model, inputs, outputs):
+        # Runs in predict(), while the int8 outputs are valid.
+        self.out[:] = outputs[self.i_flow]
+        self.out -= self.out_zero
+        self.out *= self.out_scale
+        if self.conf is not None:
+            self.conf[:] = outputs[self.i_err][0][:, :, 0]
+            self.conf -= self.conf_zero
+            self.conf *= self.conf_scale
+        return self.field
+
+    def flow(self, img):
+        # Returns the flow from the previous frame to img (width x height, GRAYSCALE) as an
+        # (h, w, 2) array of (dx, dy) in pixels, or None for the first frame. The array, and
+        # conf, are overwritten by the next call.
+        if img.width() != self.width or img.height() != self.height or img.format() != self.pixformat:
+            raise ValueError("Expected a %dx%d GRAYSCALE frame" % (self.width, self.height))
+        if not self.started:
+            # The first frame: only kept.
+            img.to_ndarray("b", buffer=self.frame)
+            self.started = True
+            return None
+        self.img = img
+        try:
+            return self.model.predict(self._fill, callback=self._dequantize)
+        finally:
+            self.img = None  # don't keep the frame alive
+
+    @staticmethod
+    def mean(flow):
+        # The global motion: the mean (dx, dy) over all cells.
+        return np.mean(flow[:, :, 0]), np.mean(flow[:, :, 1])

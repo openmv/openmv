@@ -1416,6 +1416,22 @@ void imlib_draw_line(image_t *img, int x0, int y0, int x1, int y1, int c, int th
 void imlib_draw_rectangle(image_t *img, int rx, int ry, int rw, int rh, int c, int thickness, bool fill);
 void imlib_draw_circle(image_t *img, int cx, int cy, int r, int c, int thickness, bool fill);
 void imlib_draw_ellipse(image_t *img, int cx, int cy, int rx, int ry, int rotation, int c, int thickness, bool fill);
+
+typedef struct {
+    rectangle_t roi;    // Image area the flow field covers.
+    int step;           // Cells averaged per arrow (each way), 0 = about 16 pixels apart.
+    float scale;        // Arrow pixels per flow unit, 0 = max_speed spans an arrow cell.
+    float max_speed;    // Speed of the longest (and brightest) arrow, 0 = this field's max.
+    float min_speed;    // Arrows slower than this aren't drawn.
+    int color;          // Arrow color, -1 = hue by direction, brightness by speed.
+    int thickness;      // Arrow line thickness.
+    bool outline;       // Draw arrows over a black outline.
+    const float *confidence; // Optional, one value per cell (higher is more reliable), or NULL.
+    float min_confidence;    // Arrows whose cells' mean confidence is below this aren't drawn.
+} image_flow_draw_t;
+
+// Draws a flow field of fw x fh cells of (dx, dy) floats over p->roi as arrows.
+void imlib_draw_flow(image_t *img, const float *flow, int fw, int fh, const image_flow_draw_t *p);
 font_err_t imlib_draw_string(image_t *img, int x_off, int y_off, const char *str, const font_t *font,
                              const font_layout_t *layout, int c, int stroke_c, int alpha, image_hint_t hint,
                              float *transform);
