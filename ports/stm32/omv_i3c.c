@@ -92,6 +92,8 @@ DEFINE_I3C_INSTANCE(2)
         { OMV_I3C##i3c_number##_DMA_CHANNEL_RX, { HPDMA1_REQUEST_I3C##i3c_number##_RX } }; \
         (i3c)->dma_ctrl = omv_i3c##i3c_number##_dma_ctrl;                                  \
         (i3c)->dma_tx = omv_i3c##i3c_number##_dma_tx;                                      \
+        (i3c)->scl_high_min_ns = OMV_I3C##i3c_number##_SCL_HIGH_MIN_NS;                    \
+        (i3c)->scl_high_max_ns = OMV_I3C##i3c_number##_SCL_HIGH_MAX_NS;                    \
     } while (0)
 
 static omv_i3c_t *omv_i3c_descr_all[2] = { NULL };
@@ -196,6 +198,17 @@ static int omv_i3c_set_timing(omv_i3c_t *i3c, uint32_t speed) {
         return -1;
     }
 
+    // On a mixed bus, the HAL can round the SCL high time past the 41 ns
+    // tHIGH max (to 43.75 ns at 160 MHz), taking the cycles from the low
+    // time, when targets drive SDA. Trim it to the board's limits, keeping
+    // the period.
+    uint32_t clk_mhz = timing.clockSrcFreq / 1000000;
+    while (((config.SCLI3CHighDuration + 1) * 1000 > i3c->scl_high_max_ns * clk_mhz) &&
+           (config.SCLI3CHighDuration * 1000 >= i3c->scl_high_min_ns * clk_mhz)) {
+        config.SCLI3CHighDuration--;
+        config.SCLPPLowDuration++;
+    }
+
     config.WaitTime = HAL_I3C_OWN_ACTIVITY_STATE_0;
     i3c->descr->Init.CtrlBusCharacteristic = config;
     i3c->daa_timing = config;
@@ -203,7 +216,6 @@ static int omv_i3c_set_timing(omv_i3c_t *i3c, uint32_t speed) {
     #if defined(OMV_I3C_DAA_SCL_HIGH_MIN_NS)
     // Level shifters can't pass the open-drain DAA phases at the 41 ns
     // high time the spec allows, so DAA runs with a longer one.
-    uint32_t clk_mhz = timing.clockSrcFreq / 1000000;
     uint32_t high_min = (OMV_I3C_DAA_SCL_HIGH_MIN_NS * clk_mhz + 999) / 1000 - 1;
     i3c->daa_timing.SCLI3CHighDuration = OMV_MAX(config.SCLI3CHighDuration, high_min);
     #endif
@@ -561,12 +573,23 @@ static void omv_i3c_reset(omv_i3c_t *i3c) {
     // otherwise fire forever.
     WRITE_REG(instance->IER, READ_REG(instance->IER) & I3C_IER_IBIIE);
     i3c->descr->XferISR = NULL;
+
+    // After a read the target ended early, the controller fails every frame
+    // with a control FIFO overrun until it's restarted.
+    LL_I3C_Disable(instance);
+    LL_I3C_Enable(instance);
 }
 
 void HAL_I3C_CtrlMultipleXferCpltCallback(I3C_HandleTypeDef *descr) {
     omv_i3c_t *i3c = omv_i3c_descr_get(descr);
     if (i3c) {
-        omv_i3c_callback(i3c, false);
+        // The HAL completes a read the target ended early like any other,
+        // leaving the rest of the buffer stale.
+        bool early = descr->Instance->SR & I3C_SR_ABT;
+        if (early) {
+            omv_i3c_reset(i3c);
+        }
+        omv_i3c_callback(i3c, early);
     }
 }
 

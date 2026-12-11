@@ -239,6 +239,8 @@
 #define OMV_I3C2_DMA_CHANNEL_CR             (HPDMA1_Channel9)
 #define OMV_I3C2_DMA_CHANNEL_TX             (HPDMA1_Channel10)
 #define OMV_I3C2_DMA_CHANNEL_RX             (HPDMA1_Channel11)
+#define OMV_I3C2_SCL_HIGH_MIN_NS            (32)
+#define OMV_I3C2_SCL_HIGH_MAX_NS            (41)
 // The camera module's level shifters need a longer SCL high time for DAA,
 // and a slower push-pull clock to stay reliable while the PAG7936 shares
 // the bus. At 10 MHz, long frame reads end early about once a minute.
