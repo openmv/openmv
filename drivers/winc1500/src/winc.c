@@ -970,6 +970,41 @@ static int winc_socket_recv_start(int fd) {
     return ret;
 }
 
+int winc_socket_poll(int fd) {
+    if (!sock_valid(fd)) {
+        return WINC_POLL_NVAL;
+    }
+
+    winc_sock_state_t *s = &sock_state[fd];
+    winc_socket_buf_t *rx = sock_rx(fd);
+
+    // Handle pending events, then keep a receive outstanding for the next poll.
+    m2m_wifi_handle_events(NULL);
+    winc_socket_recv_start(fd);
+
+    int ret = 0;
+    if (!sock_is_stream(fd)) {
+        // Datagrams are received with blocking requests, so only sending is polled.
+        if (!s->tx_full) {
+            ret |= WINC_POLL_WR;
+        }
+    } else if (s->conn == WINC_CONN_FAILED || s->error) {
+        ret |= WINC_POLL_ERR;
+    } else {
+        if (s->accept_count || (rx != NULL && (rx->size || rx->closed))) {
+            ret |= WINC_POLL_RD;
+        }
+        if (s->conn == WINC_CONN_DONE && !s->tx_full) {
+            // The firmware doesn't report free transmit space. A send that finds the buffers
+            // full fails with EAGAIN and marks the socket not writable; the next send reply
+            // (the firmware has made room) marks it writable again -- so a poller waits for
+            // room instead of spinning on EAGAIN.
+            ret |= WINC_POLL_WR;
+        }
+    }
+    return ret;
+}
+
 // Check that stream I/O can proceed on a socket.
 static int winc_socket_check_conn(int fd) {
     if (!sock_valid(fd)) {

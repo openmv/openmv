@@ -62,6 +62,12 @@
 #define WINC_SOCK_ERR_CONN_FAILED   (-65)   // The connection could not be made.
 #define WINC_SOCK_ERR_NOT_CONNECTED (-66)   // Stream I/O on a socket that isn't connected.
 
+// Socket readiness reported by winc_socket_poll().
+#define WINC_POLL_RD            (1 << 0)
+#define WINC_POLL_WR            (1 << 1)
+#define WINC_POLL_ERR           (1 << 2)
+#define WINC_POLL_NVAL          (1 << 3)
+
 #define MAKE_SOCKADDR(addr, ip, port) \
     struct sockaddr addr; \
     addr.sa_family = AF_INET; \
@@ -166,6 +172,7 @@ int winc_flash_verify(const char *path);
 int winc_gethostbyname(const char *name, uint8_t *out_ip);
 int winc_socket_socket(uint8_t type);
 void winc_socket_set_buf(int fd, winc_socket_buf_t *sockbuf);
+int winc_socket_poll(int fd);
 void winc_socket_close(int fd);
 int winc_socket_bind(int fd, sockaddr *addr);
 int winc_socket_listen(int fd, uint32_t backlog);
