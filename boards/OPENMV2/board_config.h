@@ -137,6 +137,7 @@
 #define OMV_WINC_IRQ_PIN                      (&omv_pin_D13_GPIO)
 // Cap the per-socket receive buffer, this board has a small heap.
 #define OMV_WINC_SOCKBUF_SIZE                 (2048)
+#define OMV_WINC_ACCEPT_BACKLOG               (2)      // RAM: one entry per socket; 4 overflows DTCM
 
 // Camera Interface
 #define OMV_CSI_CLK_SOURCE                    (OMV_CSI_CLK_SOURCE_TIM)
