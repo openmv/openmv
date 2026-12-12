@@ -74,6 +74,10 @@ typedef struct {
  * ip: Server IP.
  */
 static void resolve_callback(uint8_t *host, uint32_t ip) {
+    if (async_request_data == NULL) {
+        // A reply to a request that has already timed out.
+        return;
+    }
     async_request_done = true;
     *((uint32_t *) async_request_data) = ip;
 }
@@ -475,14 +479,17 @@ static int winc_async_request(uint8_t msg_type, void *ret, uint32_t timeout) {
         }
 
         if ((HAL_GetTick() - tick_start) >= timeout) {
-            return SOCK_ERR_TIMEOUT;
+            break;
         }
 
         // Wait for the next IRQ.
         __WFI();
     }
 
-    return SOCK_ERR_NO_ERROR;
+    // The request buffer is owned by the caller's stack frame. Drop it, so that a
+    // reply arriving after a timeout isn't written to a frame that no longer exists.
+    async_request_data = NULL;
+    return async_request_done ? SOCK_ERR_NO_ERROR : SOCK_ERR_TIMEOUT;
 }
 
 const char *winc_strerror(int error) {
@@ -999,8 +1006,10 @@ int winc_socket_recvfrom(int fd, uint8_t *buf, uint32_t len, sockaddr *addr, uin
     // The firmware never replies to requests larger than the datagram it can deliver.
     len = OMV_MIN(len, WINC_MAX_DGRAM_SIZE);
 
+    // A zero timeout makes the firmware wait forever, and a reply after the host stopped
+    // waiting would land in a buffer the caller no longer owns. Use the shortest timeout.
     recv_from_t rfrom;
-    int ret = WINC1500_EXPORT(recvfrom) (fd, buf, len, timeout);
+    int ret = WINC1500_EXPORT(recvfrom) (fd, buf, len, timeout ? timeout : 1);
     if (ret == SOCK_ERR_NO_ERROR) {
         // Do async request
         // Note: Double timeout to ensure the socket function times out first.
