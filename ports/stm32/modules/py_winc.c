@@ -583,8 +583,32 @@ static int py_winc_socket_settimeout(mod_network_socket_obj_t *socket, mp_uint_t
 }
 
 static int py_winc_socket_ioctl(mod_network_socket_obj_t *socket, mp_uint_t request, mp_uint_t arg, int *_errno) {
-    *_errno = MP_EIO;
-    return -1;
+    if (request != MP_STREAM_POLL) {
+        *_errno = MP_EINVAL;
+        return MP_STREAM_ERROR;
+    }
+
+    if (socket->fileno < 0) {
+        return MP_STREAM_POLL_NVAL;
+    }
+
+    int ready = winc_socket_poll(socket->fileno);
+    mp_uint_t ret = 0;
+    if (ready & WINC_POLL_RD) {
+        ret |= MP_STREAM_POLL_RD;
+    }
+    if (ready & WINC_POLL_WR) {
+        ret |= MP_STREAM_POLL_WR;
+    }
+    // Errors are always reported, whatever was asked for.
+    ret &= arg;
+    if (ready & WINC_POLL_ERR) {
+        ret |= MP_STREAM_POLL_ERR;
+    }
+    if (ready & WINC_POLL_NVAL) {
+        ret |= MP_STREAM_POLL_NVAL;
+    }
+    return ret;
 }
 
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(py_winc_active_obj, 1, 2, py_winc_active);
