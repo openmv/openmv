@@ -1115,21 +1115,26 @@ int winc_socket_send(int fd, const uint8_t *buf, uint32_t len, uint32_t timeout)
 
     int bytes = 0;
 
+    int ret = winc_socket_check_conn(fd);
+    if (ret != SOCK_ERR_NO_ERROR) {
+        return ret;
+    }
+    winc_sock_state_t *s = &sock_state[fd];
+
     while (bytes < len) {
-        // Do async request (clean out any messages - but ignore them).
-        int async_ret;
-        async_request_data = &async_ret;
-        async_request_done = false;
-        async_request_type = SOCKET_MSG_SEND;
+        // Handle pending events, send replies free transmit buffers.
         m2m_wifi_handle_events(NULL);
 
         // Split the packet into smaller ones.
         int n = OMV_MIN((len - bytes), SOCKET_BUFFER_MAX_LENGTH);
-        int ret = WINC1500_EXPORT(send) (fd, (uint8_t *) buf + bytes, n, 0);
+        ret = WINC1500_EXPORT(send) (fd, (uint8_t *) buf + bytes, n, 0);
 
         if (ret == SOCK_ERR_NO_ERROR) {
             bytes += n;
+            s->tx_full = false;
         } else if (ret == SOCK_ERR_BUFFER_FULL) {
+            // Not writable until a send reply says the firmware has made room (poll() withholds WR).
+            s->tx_full = true;
             if ((HAL_GetTick() - tick_start) >= timeout) {
                 break;
             }
@@ -1139,7 +1144,8 @@ int winc_socket_send(int fd, const uint8_t *buf, uint32_t len, uint32_t timeout)
         }
     }
 
-    return bytes;
+    // Nothing could be sent before the timeout (EAGAIN in non-blocking mode).
+    return (bytes || len == 0) ? bytes : SOCK_ERR_TIMEOUT;
 }
 
 int winc_socket_recv(int fd, uint8_t *buf, uint32_t len, uint32_t timeout) {
@@ -1192,11 +1198,7 @@ int winc_socket_sendto(int fd, const uint8_t *buf, uint32_t len, sockaddr *addr,
     int bytes = 0;
 
     while (bytes < len) {
-        // Do async request (clean out any messages - but ignore them).
-        int async_ret;
-        async_request_data = &async_ret;
-        async_request_done = false;
-        async_request_type = SOCKET_MSG_SENDTO;
+        // Handle pending events, send replies free transmit buffers.
         m2m_wifi_handle_events(NULL);
 
         // Split the packet into smaller ones.
@@ -1205,7 +1207,14 @@ int winc_socket_sendto(int fd, const uint8_t *buf, uint32_t len, sockaddr *addr,
 
         if (ret == SOCK_ERR_NO_ERROR) {
             bytes += n;
+            if (sock_valid(fd)) {
+                sock_state[fd].tx_full = false;
+            }
         } else if (ret == SOCK_ERR_BUFFER_FULL) {
+            // Not writable until a send reply says the firmware has made room (poll() withholds WR).
+            if (sock_valid(fd)) {
+                sock_state[fd].tx_full = true;
+            }
             if ((HAL_GetTick() - tick_start) >= timeout) {
                 break;
             }
