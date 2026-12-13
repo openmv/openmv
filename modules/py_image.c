@@ -3388,12 +3388,22 @@ static mp_obj_t py_image_find_blobs(size_t n_args, const mp_obj_t *pos_args, mp_
     unsigned int x_hist_bins_max = args[ARG_x_hist_bins_max].u_int;
     unsigned int y_hist_bins_max = args[ARG_y_hist_bins_max].u_int;
 
+    // A callback that catches an exception would otherwise free the buffers find_blobs is using.
     list_t out;
-    imlib_find_blobs(&out, image, &roi, x_stride, y_stride, &thresholds,
-                     invert, area_threshold, pixels_threshold, merge, margin,
-                     py_image_find_blobs_threshold_cb, threshold_cb,
-                     py_image_find_blobs_merge_cb, merge_cb,
-                     x_hist_bins_max, y_hist_bins_max);
+    nlr_buf_t nlr;
+    uma_collect_lock();
+    if (nlr_push(&nlr) == 0) {
+        imlib_find_blobs(&out, image, &roi, x_stride, y_stride, &thresholds,
+                         invert, area_threshold, pixels_threshold, merge, margin,
+                         py_image_find_blobs_threshold_cb, threshold_cb,
+                         py_image_find_blobs_merge_cb, merge_cb,
+                         x_hist_bins_max, y_hist_bins_max);
+        nlr_pop();
+        uma_collect_unlock();
+    } else {
+        uma_collect_unlock();
+        nlr_jump(nlr.ret_val);
+    }
     list_free(&thresholds);
 
     mp_obj_list_t *objects_list = mp_obj_new_list(list_size(&out), NULL);
