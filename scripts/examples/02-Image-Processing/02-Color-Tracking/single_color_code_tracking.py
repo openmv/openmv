@@ -36,7 +36,8 @@ clock = time.clock()
 
 # Only blobs that with more pixels than "pixel_threshold" and more area than "area_threshold" are
 # returned by "find_blobs" below. Change "pixels_threshold" and "area_threshold" if you change the
-# camera resolution. "merge=True" must be set to merge overlapping color blobs for color codes.
+# camera resolution. "merge=True" must be set to merge color blobs that touch into color codes, and
+# "margin" merges ones up to that many pixels apart.
 
 while True:
     clock.tick()
@@ -52,7 +53,8 @@ while True:
                 img.draw_line(image.get_minor_axis_line(blob), color=(0, 0, 255))
             # These values are stable all the time.
             img.draw_detection(blob)
-            # Note - the blob rotation is unique to 0-180 only.
+            # The rotation of a color code points from its first color (red) to its last (green), all
+            # the way around from 0 to 360 degrees.
             img.draw_keypoints(
                 [(blob.cx, blob.cy, int(math.degrees(blob.rotation)))], size=20
             )
