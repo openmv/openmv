@@ -137,6 +137,18 @@
       "optimize": "Performance"
     },
     {
+      "type": "tflite",
+      "path": "{TOP}/lib/models/nanoflownet_112x160.tflite",
+      "alignment": 16,
+      "optimize": "Performance"
+    },
+    {
+      "type": "tflite",
+      "path": "{TOP}/lib/models/nanoflownet_s_112x160.tflite",
+      "alignment": 16,
+      "optimize": "Performance"
+    },
+    {
       "type": "haar",
       "path": "{TOP}/lib/haar/haarcascade_eye.xml",
       "stages": 0
