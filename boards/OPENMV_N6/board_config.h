@@ -314,8 +314,6 @@
 
 // MDF1
 #define OMV_MDF                             (ADF1_Filter0)
-#define OMV_MDF_PROC_CLKDIV                 (2)  // 48MHz / 2 = 24MHz
-#define OMV_MDF_CCKY_CLKDIV                 (12) // 24MHz / 12 = 2 MHz
 #define OMV_AUDIO_MAX_CHANNELS              (2)
 
 #define OMV_MDF_CK_PIN                      (&omv_pin_E2_ADF1)
