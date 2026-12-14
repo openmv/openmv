@@ -71,6 +71,21 @@ void lifo_alloc_all(lifo_t *ptr, size_t *size, size_t data_len) {
     *size = ptr->size;
 }
 
+// Resizes the stack to hold size items, keeping its items, and returns false if there's no memory for
+// it with UMA_MAYBE in flags, leaving the stack as it was.
+bool lifo_resize(lifo_t *ptr, size_t size, uint32_t flags) {
+    if (size < ptr->len) {
+        return false;
+    }
+    char *data = uma_realloc(ptr->data, size * ptr->data_len, flags);
+    if (!data) {
+        return false;
+    }
+    ptr->data = data;
+    ptr->size = size;
+    return true;
+}
+
 void lifo_free(lifo_t *ptr) {
     if (ptr->data) {
         uma_free(ptr->data);

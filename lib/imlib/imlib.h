@@ -158,6 +158,10 @@ typedef struct point {
 void point_init(point_t *ptr, int x, int y);
 void point_rotate(int x, int y, float r, int center_x, int center_y, int16_t *new_x, int16_t *new_y);
 void point_min_area_rectangle(point_t *corners, point_t *new_corners, int corners_len);
+void point_min_enclosing_circle(point_t *points, int len, float *cx, float *cy, float *r);
+float point_polygon_area(point_t *points, int len);
+float point_polygon_perimeter(point_t *points, int len);
+float point_polygon_pixels(point_t *points, int len);
 
 ////////////////
 // Line Stuff //
@@ -1087,17 +1091,51 @@ typedef struct statistics {
     int8_t BMean, BMedian, BMode, BSTDev, BMin, BMax, BLQ, BUQ;
 } statistics_t;
 
-#define FIND_BLOBS_CORNERS_RESOLUTION    20 // multiple of 4
-#define FIND_BLOBS_ANGLE_RESOLUTION      (360 / FIND_BLOBS_CORNERS_RESOLUTION)
+
+// A contour, as the 3-bit directions, packed, of each step around it from its first point, or as the
+// corners of a polygon approximating it. Directions go clockwise from 0, which is +x.
+typedef struct find_blobs_contour {
+    point_t start;
+    bool hole;
+    bool approximated;
+    uint32_t steps;             // Of the contour traced, even when approximated.
+    uint32_t straight_steps;    // Its length, counting staircase corners of 4-connected contours as diagonals.
+    uint32_t diagonal_steps;
+    uint32_t corners;           // When approximated.
+    union {
+        uint8_t codes[0];
+        point_t points[0];
+    };
+} find_blobs_contour_t;
 
 typedef struct find_blobs_list_lnk_data {
-    point_t corners[FIND_BLOBS_CORNERS_RESOLUTION];
+    point_t *hull; // Convex hull, allocated on the heap.
+    uint16_t hull_count;
+    uint32_t contours_count;
+    find_blobs_contour_t **contours; // Allocated on the heap, like each contour.
     rectangle_t rect;
-    uint32_t pixels, perimeter, code, count;
+    uint32_t pixels, code, count;
+    float perimeter; // The length of the outer contour, through the centers of its pixels.
     float centroid_x, centroid_y, rotation, roundness;
-    uint16_t x_hist_bins_count, y_hist_bins_count, *x_hist_bins, *y_hist_bins;
-    float centroid_x_acc, centroid_y_acc, rotation_acc_x, rotation_acc_y, roundness_acc;
+    uint16_t x_hist_bins_count, y_hist_bins_count;
+    uint32_t *x_hist_bins, *y_hist_bins;
+    uint16_t *x_hist, *y_hist; // The count of each column and row, kept only while merging.
+    int64_t m10, m01, m20, m11, m02, m30, m21, m12, m03; // Raw moments, which add up exactly when blobs merge.
+    // The pixels of the first and last colors of a color code, and their sums, which it points between.
+    uint32_t first_pixels, last_pixels;
+    int64_t first_m10, first_m01, last_m10, last_m01;
 } find_blobs_list_lnk_data_t;
+
+// A convexity defect of a contour: the deepest point of the contour between two corners of its hull.
+typedef struct find_blobs_defect {
+    point_t start, end, far;
+    float depth;
+} find_blobs_defect_t;
+
+// The pixels, centroid and central moments of a blob.
+typedef struct find_blobs_moments {
+    float m00, cx, cy, mu20, mu11, mu02, mu30, mu21, mu12, mu03;
+} find_blobs_moments_t;
 
 typedef struct find_lines_list_lnk_data {
     line_t line;
@@ -1561,7 +1599,27 @@ void imlib_find_blobs(list_t *out, image_t *ptr, rectangle_t *roi, unsigned int 
                       bool merge, int margin,
                       bool (*threshold_cb) (void *, find_blobs_list_lnk_data_t *), void *threshold_cb_arg,
                       bool (*merge_cb) (void *, find_blobs_list_lnk_data_t *, find_blobs_list_lnk_data_t *), void *merge_cb_arg,
-                      unsigned int x_hist_bins_max, unsigned int y_hist_bins_max);
+                      unsigned int x_hist_bins_max, unsigned int y_hist_bins_max, unsigned int connectivity,
+                      bool contours, bool holes, float approx);
+size_t imlib_approx_poly(point_t *points, size_t n, float epsilon);
+void imlib_draw_contours(image_t *img, find_blobs_contour_t **contours, size_t n, int c, int thickness, bool fill);
+size_t imlib_find_blobs_contour_size(find_blobs_contour_t *contour);
+size_t imlib_find_blobs_contour_len(find_blobs_contour_t *contour);
+float imlib_find_blobs_contour_arc_length(find_blobs_contour_t *contour);
+void imlib_find_blobs_contour_step(find_blobs_contour_t *contour, size_t i, point_t *p);
+size_t imlib_find_blobs_contour_decode(find_blobs_contour_t *contour, point_t *points);
+float imlib_find_blobs_contour_area(find_blobs_contour_t *contour);
+bool imlib_find_blobs_contour_contains(find_blobs_contour_t *contour, int x, int y);
+size_t imlib_find_blobs_contour_defects(find_blobs_contour_t *contour, float min_depth, find_blobs_defect_t *defects);
+void imlib_find_blobs_free(find_blobs_list_lnk_data_t *blob);
+void imlib_find_blobs_moments(find_blobs_list_lnk_data_t *blob, find_blobs_moments_t *moments);
+float imlib_find_blobs_mu(find_blobs_moments_t *moments, int p, int q);
+float imlib_find_blobs_nu(find_blobs_moments_t *moments, int p, int q);
+float imlib_find_blobs_raw_moment(find_blobs_moments_t *moments, int p, int q);
+void imlib_find_blobs_hu(find_blobs_moments_t *moments, float *hu, bool log);
+float imlib_match_shapes(const float *hu_a, const float *hu_b);
+float imlib_match_histograms(const float *a, const float *b, size_t n);
+void imlib_find_blobs_corners(find_blobs_list_lnk_data_t *blob, point_t *corners, point_t *min_corners);
 // Shape Detection
 size_t trace_line(image_t *ptr, line_t *l, int *theta_buffer, uint32_t *mag_buffer, point_t *point_buffer); // helper/internal
 void merge_alot(list_t *out, int threshold, int theta_threshold); // helper/internal
