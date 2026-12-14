@@ -46,6 +46,7 @@
 #include "py_image.h"
 #include "py_image_descriptor.h"
 #include "py_image_stats.h"
+#include "py_image_blob.h"
 #include "board_config.h"
 #if defined(IMLIB_ENABLE_IMAGE_IO)
 #include "py_imageio.h"
@@ -3242,199 +3243,6 @@ static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_get_regression_obj, 2, py_image_get_r
 ///////////////
 
 // Blob Object //
-static const qstr blob_fields[] = {
-    MP_QSTR_x, MP_QSTR_y, MP_QSTR_w, MP_QSTR_h,
-    MP_QSTR_cx, MP_QSTR_cy, MP_QSTR_pixels,
-    MP_QSTR_rotation, MP_QSTR_code, MP_QSTR_count,
-    MP_QSTR_perimeter, MP_QSTR_roundness,
-    MP_QSTR_x_hist_bins, MP_QSTR_y_hist_bins,
-    MP_QSTR_corners, MP_QSTR_min_corners,
-    MP_QSTR_cxf, MP_QSTR_cyf,
-    MP_QSTR_elongation, MP_QSTR_area,
-    MP_QSTR_density, MP_QSTR_compactness,
-    MP_QSTR_rect,
-};
-
-// Blob field indices for module-level functions.
-#define BLOB_INDEX_PIXELS       6
-#define BLOB_INDEX_PERIMETER    10
-#define BLOB_INDEX_MIN_CORNERS  15
-
-static void py_get_min_corners(mp_obj_t min_corners, int *x0, int *y0, int *x1, int *y1,
-                               int *x2, int *y2, int *x3, int *y3) {
-    mp_obj_t *corners, *p0, *p1, *p2, *p3;
-    mp_obj_get_array_fixed_n(min_corners, 4, &corners);
-    mp_obj_get_array_fixed_n(corners[0], 2, &p0);
-    mp_obj_get_array_fixed_n(corners[1], 2, &p1);
-    mp_obj_get_array_fixed_n(corners[2], 2, &p2);
-    mp_obj_get_array_fixed_n(corners[3], 2, &p3);
-    *x0 = mp_obj_get_int(p0[0]); *y0 = mp_obj_get_int(p0[1]);
-    *x1 = mp_obj_get_int(p1[0]); *y1 = mp_obj_get_int(p1[1]);
-    *x2 = mp_obj_get_int(p2[0]); *y2 = mp_obj_get_int(p2[1]);
-    *x3 = mp_obj_get_int(p3[0]); *y3 = mp_obj_get_int(p3[1]);
-}
-
-#define NEW_CORNER_TUPLE(corners, index) \
-    mp_obj_new_tuple(2, (mp_obj_t []) {mp_obj_new_int(corners[(index)].x), mp_obj_new_int(corners[(index)].y)})
-
-static mp_obj_t py_blob_new(find_blobs_list_lnk_data_t *blob) {
-    point_t min_corners[4];
-    point_min_area_rectangle(blob->corners, min_corners, FIND_BLOBS_CORNERS_RESOLUTION);
-
-    int pixels = blob->pixels;
-    float cxf = blob->centroid_x;
-    float cyf = blob->centroid_y;
-    float rotation = blob->rotation;
-    float roundness = blob->roundness;
-    int perimeter = blob->perimeter;
-    int area = blob->rect.w * blob->rect.h;
-    mp_obj_t density_obj = mp_obj_new_float(IM_DIV(pixels, ((float) area)));
-
-    mp_obj_t x_hist_bins = mp_obj_new_list(blob->x_hist_bins_count, NULL);
-    mp_obj_t y_hist_bins = mp_obj_new_list(blob->y_hist_bins_count, NULL);
-
-    mp_obj_list_t *xhb = MP_OBJ_TO_PTR(x_hist_bins);
-    mp_obj_list_t *yhb = MP_OBJ_TO_PTR(y_hist_bins);
-    for (int i = 0; i < blob->x_hist_bins_count; i++) {
-        xhb->items[i] = mp_obj_new_int(blob->x_hist_bins[i]);
-    }
-    for (int i = 0; i < blob->y_hist_bins_count; i++) {
-        yhb->items[i] = mp_obj_new_int(blob->y_hist_bins[i]);
-    }
-
-    mp_obj_t x = mp_obj_new_int(blob->rect.x);
-    mp_obj_t y = mp_obj_new_int(blob->rect.y);
-    mp_obj_t w = mp_obj_new_int(blob->rect.w);
-    mp_obj_t h = mp_obj_new_int(blob->rect.h);
-
-    mp_obj_t items[] = {
-        x, y, w, h,
-        mp_obj_new_int(fast_roundf(cxf)),
-        mp_obj_new_int(fast_roundf(cyf)),
-        mp_obj_new_int(pixels),
-        mp_obj_new_float(rotation),
-        mp_obj_new_int(blob->code),
-        mp_obj_new_int(blob->count),
-        mp_obj_new_int(perimeter),
-        mp_obj_new_float(roundness),
-        x_hist_bins,
-        y_hist_bins,
-        mp_obj_new_tuple(4, (mp_obj_t []) {
-            NEW_CORNER_TUPLE(blob->corners, ((FIND_BLOBS_CORNERS_RESOLUTION * 0) / 4)),
-            NEW_CORNER_TUPLE(blob->corners, ((FIND_BLOBS_CORNERS_RESOLUTION * 1) / 4)),
-            NEW_CORNER_TUPLE(blob->corners, ((FIND_BLOBS_CORNERS_RESOLUTION * 2) / 4)),
-            NEW_CORNER_TUPLE(blob->corners, ((FIND_BLOBS_CORNERS_RESOLUTION * 3) / 4))
-        }),
-        mp_obj_new_tuple(4, (mp_obj_t []) {
-            NEW_CORNER_TUPLE(min_corners, 0),
-            NEW_CORNER_TUPLE(min_corners, 1),
-            NEW_CORNER_TUPLE(min_corners, 2),
-            NEW_CORNER_TUPLE(min_corners, 3)
-        }),
-        mp_obj_new_float(cxf),
-        mp_obj_new_float(cyf),
-        mp_obj_new_float(1.0f - roundness),
-        mp_obj_new_int(area),
-        density_obj,
-        mp_obj_new_float(IM_DIV((pixels * 4.0f * IMLIB_PI), ((float) perimeter * perimeter))),
-        mp_obj_new_tuple(4, (mp_obj_t []) {x, y, w, h}),
-    };
-    return mp_obj_new_attrtuple(blob_fields, MP_ARRAY_SIZE(blob_fields), items);
-}
-static bool py_image_find_blobs_threshold_cb(void *fun_obj, find_blobs_list_lnk_data_t *blob) {
-    return mp_obj_is_true(mp_call_function_1(fun_obj, py_blob_new(blob)));
-}
-
-static bool py_image_find_blobs_merge_cb(void *fun_obj, find_blobs_list_lnk_data_t *blob0, find_blobs_list_lnk_data_t *blob1) {
-    return mp_obj_is_true(mp_call_function_2(fun_obj, py_blob_new(blob0), py_blob_new(blob1)));
-}
-
-static mp_obj_t py_image_find_blobs(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
-    enum {
-        ARG_thresholds, ARG_invert, ARG_roi, ARG_x_stride, ARG_y_stride,
-        ARG_area_threshold, ARG_pixels_threshold, ARG_merge, ARG_margin,
-        ARG_threshold_cb, ARG_merge_cb, ARG_x_hist_bins_max, ARG_y_hist_bins_max
-    };
-    static const mp_arg_t allowed_args[] = {
-        { MP_QSTR_thresholds,       MP_ARG_OBJ | MP_ARG_REQUIRED },
-        { MP_QSTR_invert,           MP_ARG_BOOL | MP_ARG_KW_ONLY, {.u_bool = false} },
-        { MP_QSTR_roi,              MP_ARG_OBJ | MP_ARG_KW_ONLY, {.u_rom_obj = MP_ROM_NONE} },
-        { MP_QSTR_x_stride,        MP_ARG_INT | MP_ARG_KW_ONLY, {.u_int = 2} },
-        { MP_QSTR_y_stride,        MP_ARG_INT | MP_ARG_KW_ONLY, {.u_int = 1} },
-        { MP_QSTR_area_threshold,  MP_ARG_INT | MP_ARG_KW_ONLY, {.u_int = 10} },
-        { MP_QSTR_pixels_threshold, MP_ARG_INT | MP_ARG_KW_ONLY, {.u_int = 10} },
-        { MP_QSTR_merge,            MP_ARG_BOOL | MP_ARG_KW_ONLY, {.u_bool = false} },
-        { MP_QSTR_margin,           MP_ARG_INT | MP_ARG_KW_ONLY, {.u_int = 0} },
-        { MP_QSTR_threshold_cb,     MP_ARG_OBJ | MP_ARG_KW_ONLY, {.u_rom_obj = MP_ROM_NONE} },
-        { MP_QSTR_merge_cb,         MP_ARG_OBJ | MP_ARG_KW_ONLY, {.u_rom_obj = MP_ROM_NONE} },
-        { MP_QSTR_x_hist_bins_max, MP_ARG_INT | MP_ARG_KW_ONLY, {.u_int = 0} },
-        { MP_QSTR_y_hist_bins_max, MP_ARG_INT | MP_ARG_KW_ONLY, {.u_int = 0} },
-    };
-    image_t *image = py_helper_arg_to_image(pos_args[0], ARG_IMAGE_MUTABLE);
-    mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
-    mp_arg_parse_all(n_args - 1, pos_args + 1, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
-
-    list_t thresholds;
-    list_init(&thresholds, sizeof(color_thresholds_list_lnk_data_t));
-    py_helper_arg_to_thresholds(args[ARG_thresholds].u_obj, &thresholds);
-    if (!list_size(&thresholds)) {
-        return mp_obj_new_list(0, NULL);
-    }
-    bool invert = args[ARG_invert].u_bool;
-    rectangle_t roi = py_helper_arg_to_roi(args[ARG_roi].u_obj, image);
-    unsigned int x_stride = args[ARG_x_stride].u_int;
-    PY_ASSERT_TRUE_MSG(x_stride > 0, "x_stride must not be zero.");
-    unsigned int y_stride = args[ARG_y_stride].u_int;
-    PY_ASSERT_TRUE_MSG(y_stride > 0, "y_stride must not be zero.");
-    unsigned int area_threshold = args[ARG_area_threshold].u_int;
-    unsigned int pixels_threshold = args[ARG_pixels_threshold].u_int;
-    bool merge = args[ARG_merge].u_bool;
-    int margin = args[ARG_margin].u_int;
-    mp_obj_t threshold_cb = args[ARG_threshold_cb].u_obj;
-    if (threshold_cb == mp_const_none) {
-        threshold_cb = NULL;
-    }
-    mp_obj_t merge_cb = args[ARG_merge_cb].u_obj;
-    if (merge_cb == mp_const_none) {
-        merge_cb = NULL;
-    }
-    unsigned int x_hist_bins_max = args[ARG_x_hist_bins_max].u_int;
-    unsigned int y_hist_bins_max = args[ARG_y_hist_bins_max].u_int;
-
-    // A callback that catches an exception would otherwise free the buffers find_blobs is using.
-    list_t out;
-    nlr_buf_t nlr;
-    uma_collect_lock();
-    if (nlr_push(&nlr) == 0) {
-        imlib_find_blobs(&out, image, &roi, x_stride, y_stride, &thresholds,
-                         invert, area_threshold, pixels_threshold, merge, margin,
-                         py_image_find_blobs_threshold_cb, threshold_cb,
-                         py_image_find_blobs_merge_cb, merge_cb,
-                         x_hist_bins_max, y_hist_bins_max);
-        nlr_pop();
-        uma_collect_unlock();
-    } else {
-        uma_collect_unlock();
-        nlr_jump(nlr.ret_val);
-    }
-    list_free(&thresholds);
-
-    mp_obj_list_t *objects_list = mp_obj_new_list(list_size(&out), NULL);
-    for (size_t i = 0; list_size(&out); i++) {
-        find_blobs_list_lnk_data_t lnk_data;
-        list_pop_front(&out, &lnk_data);
-        objects_list->items[i] = py_blob_new(&lnk_data);
-        if (lnk_data.x_hist_bins) {
-            m_free(lnk_data.x_hist_bins);
-        }
-        if (lnk_data.y_hist_bins) {
-            m_free(lnk_data.y_hist_bins);
-        }
-    }
-
-    return objects_list;
-}
-static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_find_blobs_obj, 2, py_image_find_blobs);
 
 #ifdef IMLIB_ENABLE_FIND_LINES
 static mp_obj_t py_image_find_lines(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
@@ -3509,7 +3317,7 @@ static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_find_line_segments_obj, 1, py_image_f
 #endif // IMLIB_ENABLE_FIND_LINE_SEGMENTS
 
 // Circle Object //
-static const qstr circle_fields[] = {
+const qstr circle_fields[] = {
     MP_QSTR_x, MP_QSTR_y, MP_QSTR_r, MP_QSTR_magnitude,
 };
 
@@ -4515,6 +4323,7 @@ static const mp_rom_map_elem_t locals_dict_table[] = {
     {MP_ROM_QSTR(MP_QSTR_draw_detection),      MP_ROM_PTR(&py_image_draw_detection_obj)},
     {MP_ROM_QSTR(MP_QSTR_draw_arrow),          MP_ROM_PTR(&py_image_draw_arrow_obj)},
     {MP_ROM_QSTR(MP_QSTR_draw_edges),          MP_ROM_PTR(&py_image_draw_edges_obj)},
+    {MP_ROM_QSTR(MP_QSTR_draw_contours),       MP_ROM_PTR(&py_image_draw_contours_obj)},
     #if (OMV_GENX320_ENABLE == 1)
     {MP_ROM_QSTR(MP_QSTR_draw_event_histogram), MP_ROM_PTR(&py_image_draw_event_histogram_obj)},
     #endif // OMV_GENX320_ENABLE == 1
@@ -5046,39 +4855,6 @@ mp_obj_t py_image_from_struct(image_t *img) {
 
 // Module-level blob geometry functions //
 
-static mp_obj_t py_image_get_solidity(mp_obj_t blob_obj) {
-    size_t len;
-    mp_obj_t *items;
-    mp_obj_tuple_get(blob_obj, &len, &items);
-
-    int x0, y0, x1, y1, x2, y2, x3, y3;
-    py_get_min_corners(items[BLOB_INDEX_MIN_CORNERS], &x0, &y0, &x1, &y1, &x2, &y2, &x3, &y3);
-
-    float min_area = (((x0 * y1) + (x1 * y2) + (x2 * y3) + (x3 * y0))
-                      - ((y0 * x1) + (y1 * x2) + (y2 * x3) + (y3 * x0))) / 2.0f;
-    int pixels = mp_obj_get_int(items[BLOB_INDEX_PIXELS]);
-
-    return mp_obj_new_float(IM_MIN(IM_DIV(pixels, min_area), 1));
-}
-static MP_DEFINE_CONST_FUN_OBJ_1(py_image_get_solidity_obj, py_image_get_solidity);
-
-static mp_obj_t py_image_get_convexity(mp_obj_t blob_obj) {
-    size_t len;
-    mp_obj_t *items;
-    mp_obj_tuple_get(blob_obj, &len, &items);
-
-    int x0, y0, x1, y1, x2, y2, x3, y3;
-    py_get_min_corners(items[BLOB_INDEX_MIN_CORNERS], &x0, &y0, &x1, &y1, &x2, &y2, &x3, &y3);
-
-    float d0 = fast_sqrtf(((x0 - x1) * (x0 - x1)) + ((y0 - y1) * (y0 - y1)));
-    float d1 = fast_sqrtf(((x1 - x2) * (x1 - x2)) + ((y1 - y2) * (y1 - y2)));
-    float d2 = fast_sqrtf(((x2 - x3) * (x2 - x3)) + ((y2 - y3) * (y2 - y3)));
-    float d3 = fast_sqrtf(((x3 - x0) * (x3 - x0)) + ((y3 - y0) * (y3 - y0)));
-    int perimeter = mp_obj_get_int(items[BLOB_INDEX_PERIMETER]);
-
-    return mp_obj_new_float(IM_MIN(IM_DIV(d0 + d1 + d2 + d3, perimeter), 1));
-}
-static MP_DEFINE_CONST_FUN_OBJ_1(py_image_get_convexity_obj, py_image_get_convexity);
 
 static void py_get_axis_midpoints(mp_obj_t blob_obj,
                                   int *m0x, int *m0y, int *m1x, int *m1y,
@@ -5088,7 +4864,7 @@ static void py_get_axis_midpoints(mp_obj_t blob_obj,
     mp_obj_tuple_get(blob_obj, &len, &items);
 
     int x0, y0, x1, y1, x2, y2, x3, y3;
-    py_get_min_corners(items[BLOB_INDEX_MIN_CORNERS], &x0, &y0, &x1, &y1, &x2, &y2, &x3, &y3);
+    py_get_min_corners(items[BLOB_FIELD_MIN_CORNERS], &x0, &y0, &x1, &y1, &x2, &y2, &x3, &y3);
 
     *m0x = (x0 + x1) / 2; *m0y = (y0 + y1) / 2;
     *m1x = (x1 + x2) / 2; *m1y = (y1 + y2) / 2;
@@ -5142,29 +4918,6 @@ static mp_obj_t py_image_get_minor_axis_line(mp_obj_t blob_obj) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(py_image_get_minor_axis_line_obj, py_image_get_minor_axis_line);
 
-static mp_obj_t py_image_get_enclosing_circle(mp_obj_t blob_obj) {
-    size_t len;
-    mp_obj_t *items;
-    mp_obj_tuple_get(blob_obj, &len, &items);
-
-    int x0, y0, x1, y1, x2, y2, x3, y3;
-    py_get_min_corners(items[BLOB_INDEX_MIN_CORNERS], &x0, &y0, &x1, &y1, &x2, &y2, &x3, &y3);
-
-    int cx = (x0 + x1 + x2 + x3) / 4;
-    int cy = (y0 + y1 + y2 + y3) / 4;
-
-    float d0 = fast_sqrtf(((x0 - cx) * (x0 - cx)) + ((y0 - cy) * (y0 - cy)));
-    float d1 = fast_sqrtf(((x1 - cx) * (x1 - cx)) + ((y1 - cy) * (y1 - cy)));
-    float d2 = fast_sqrtf(((x2 - cx) * (x2 - cx)) + ((y2 - cy) * (y2 - cy)));
-    float d3 = fast_sqrtf(((x3 - cx) * (x3 - cx)) + ((y3 - cy) * (y3 - cy)));
-
-    mp_obj_t result[] = {
-        mp_obj_new_int(cx), mp_obj_new_int(cy),
-        mp_obj_new_int(fast_roundf(IM_MAX(d0, IM_MAX(d1, IM_MAX(d2, d3))))),
-    };
-    return mp_obj_new_attrtuple(circle_fields, 3, result);
-}
-static MP_DEFINE_CONST_FUN_OBJ_1(py_image_get_enclosing_circle_obj, py_image_get_enclosing_circle);
 
 static mp_obj_t py_image_get_enclosed_ellipse(mp_obj_t blob_obj) {
     int m0x, m0y, m1x, m1y, m2x, m2y, m3x, m3y;
@@ -5175,7 +4928,7 @@ static mp_obj_t py_image_get_enclosed_ellipse(mp_obj_t blob_obj) {
     mp_obj_tuple_get(blob_obj, &len, &items);
 
     int x0, y0, x1, y1, x2, y2, x3, y3;
-    py_get_min_corners(items[BLOB_INDEX_MIN_CORNERS], &x0, &y0, &x1, &y1, &x2, &y2, &x3, &y3);
+    py_get_min_corners(items[BLOB_FIELD_MIN_CORNERS], &x0, &y0, &x1, &y1, &x2, &y2, &x3, &y3);
 
     int cx = (x0 + x1 + x2 + x3) / 4;
     int cy = (y0 + y1 + y2 + y3) / 4;
@@ -5340,6 +5093,8 @@ static const mp_rom_map_elem_t globals_dict_table[] = {
     {MP_ROM_QSTR(MP_QSTR_get_minor_axis_line),  MP_ROM_PTR(&py_image_get_minor_axis_line_obj)},
     {MP_ROM_QSTR(MP_QSTR_get_enclosing_circle), MP_ROM_PTR(&py_image_get_enclosing_circle_obj)},
     {MP_ROM_QSTR(MP_QSTR_get_enclosed_ellipse), MP_ROM_PTR(&py_image_get_enclosed_ellipse_obj)},
+    {MP_ROM_QSTR(MP_QSTR_match_shapes),         MP_ROM_PTR(&py_image_match_shapes_obj)},
+    {MP_ROM_QSTR(MP_QSTR_match_histograms),     MP_ROM_PTR(&py_image_match_histograms_obj)},
 };
 
 static MP_DEFINE_CONST_DICT(globals_dict, globals_dict_table);
