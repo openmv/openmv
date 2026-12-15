@@ -63,6 +63,10 @@ static inline int fast_floorf(float x) {
     #endif
         : [r] "=t" (i)
         : [x] "t"  (x));
+    #if (__CORTEX_M <= 4)
+    // The Cortex-M4 can only truncate toward zero, which is one too high for negative fractions.
+    i -= i > x;
+    #endif
     return i;
     #else
     return floorf(x);
@@ -76,15 +80,15 @@ static inline int fast_ceilf(float x) {
     __asm__ volatile (
         "vcvtp.S32.f32  %[r], %[x]\n"
     #else
-    union {
-        uint32_t i; float f;
-    } max = { 0x3f7fffff };
-    x += max.f;
     __asm__ volatile (
         "vcvt.S32.f32  %[r], %[x]\n"
     #endif
         : [r] "=t" (i)
         : [x] "t"  (x));
+    #if (__CORTEX_M <= 4)
+    // The Cortex-M4 can only truncate toward zero, which is one too low for positive fractions.
+    i += i < x;
+    #endif
     return i;
     #else
     return ceilf(x);

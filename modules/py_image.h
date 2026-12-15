@@ -42,4 +42,5 @@ const font_t *py_font_from_obj(mp_obj_t obj);
 // Checks the layout arguments text takes and fills in the layout. Raises ValueError.
 void py_font_layout(font_layout_t *layout, mp_obj_t scale, mp_int_t align, mp_int_t wrap_width, mp_int_t stroke_width);
 int py_image_descriptor_from_roi(image_t *img, const char *path, rectangle_t *roi);
+extern const qstr circle_fields[4];
 #endif // __PY_IMAGE_H__
