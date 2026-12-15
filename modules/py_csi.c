@@ -44,6 +44,7 @@
 #include "himax.h"
 #include "genx320.h"
 #include "boson.h"
+#include "vbx943.h"
 
 #include "imlib.h"
 #include "py_assert.h"
@@ -1303,6 +1304,13 @@ static const py_csi_ioctl_desc_t py_csi_ioctl_table[] = {
     { OMV_CSI_IOCTL_TOF_SET_FILTER,             1, 1, "i",  "",   NULL, NULL },
     { OMV_CSI_IOCTL_TOF_GET_FILTER,             0, 0, "",   "i",  NULL, NULL },
     #endif // (OMV_CSI_TOF_ENABLE == 1)
+
+    #if (OMV_VBX943_ENABLE == 1)
+    { OMV_CSI_IOCTL_VBX943_SET_MODE,            1, 1, "i",  "",   NULL, NULL },
+    { OMV_CSI_IOCTL_VBX943_GET_MODE,            0, 0, "",   "i",  NULL, NULL },
+    { OMV_CSI_IOCTL_VBX943_SET_SHUTTER,         1, 1, "i",  "",   NULL, NULL },
+    { OMV_CSI_IOCTL_VBX943_GET_SHUTTER,         0, 0, "",   "i",  NULL, NULL },
+    #endif // (OMV_VBX943_ENABLE == 1)
 };
 
 static const py_csi_ioctl_desc_t *py_csi_ioctl_find(int request) {
@@ -1623,6 +1631,8 @@ static const mp_rom_map_elem_t globals_dict_table[] = {
     { MP_ROM_QSTR(MP_QSTR_PAG7936),         MP_ROM_INT(PAG7936_ID) },
     { MP_ROM_QSTR(MP_QSTR_PAJ6100),         MP_ROM_INT(PAJ6100_ID) },
     { MP_ROM_QSTR(MP_QSTR_VL53L9CX),        MP_ROM_INT(VL53L9CX_ID) },
+    { MP_ROM_QSTR(MP_QSTR_VB1943),          MP_ROM_INT(VB1943_ID) },
+    { MP_ROM_QSTR(MP_QSTR_VB5943),          MP_ROM_INT(VB5943_ID) },
     { MP_ROM_QSTR(MP_QSTR_FROGEYE2020),     MP_ROM_INT(FROGEYE2020_ID) },
     { MP_ROM_QSTR(MP_QSTR_SOFTCSI),         MP_ROM_INT(SOFTCSI_ID) },
 
@@ -1816,6 +1826,17 @@ static const mp_rom_map_elem_t globals_dict_table[] = {
     { MP_ROM_QSTR(MP_QSTR_TOF_MODE_PRECISION),               MP_ROM_INT(OMV_CSI_TOF_MODE_PRECISION) },
     { MP_ROM_QSTR(MP_QSTR_TOF_MODE_RANGE),                   MP_ROM_INT(OMV_CSI_TOF_MODE_RANGE) },
     #endif
+    #if (OMV_VBX943_ENABLE == 1)
+    { MP_ROM_QSTR(MP_QSTR_IOCTL_VBX943_SET_MODE),            MP_ROM_INT(OMV_CSI_IOCTL_VBX943_SET_MODE) },
+    { MP_ROM_QSTR(MP_QSTR_IOCTL_VBX943_GET_MODE),            MP_ROM_INT(OMV_CSI_IOCTL_VBX943_GET_MODE) },
+    { MP_ROM_QSTR(MP_QSTR_VBX943_MODE_RGB),                  MP_ROM_INT(OMV_CSI_VBX943_MODE_RGB) },
+    { MP_ROM_QSTR(MP_QSTR_VBX943_MODE_NIR),                  MP_ROM_INT(OMV_CSI_VBX943_MODE_NIR) },
+    { MP_ROM_QSTR(MP_QSTR_IOCTL_VBX943_SET_SHUTTER),         MP_ROM_INT(OMV_CSI_IOCTL_VBX943_SET_SHUTTER) },
+    { MP_ROM_QSTR(MP_QSTR_IOCTL_VBX943_GET_SHUTTER),         MP_ROM_INT(OMV_CSI_IOCTL_VBX943_GET_SHUTTER) },
+    { MP_ROM_QSTR(MP_QSTR_VBX943_SHUTTER_ROLLING),           MP_ROM_INT(OMV_CSI_VBX943_SHUTTER_ROLLING) },
+    { MP_ROM_QSTR(MP_QSTR_VBX943_SHUTTER_ROLLING_HDR),       MP_ROM_INT(OMV_CSI_VBX943_SHUTTER_ROLLING_HDR) },
+    { MP_ROM_QSTR(MP_QSTR_VBX943_SHUTTER_GLOBAL),            MP_ROM_INT(OMV_CSI_VBX943_SHUTTER_GLOBAL) },
+    #endif // (OMV_VBX943_ENABLE == 1)
 };
 static MP_DEFINE_CONST_DICT(globals_dict, globals_dict_table);
 
