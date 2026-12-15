@@ -51,6 +51,9 @@ typedef struct {
 
 static omv_ewl_inst_t ewl_inst;
 static atomic_int venc_irq_fired;
+// A client (H.264 or JPEG) is running a frame on the core. Callbacks run
+// while a frame waits (EWLWaitHwRdy), so another client can start then.
+static volatile bool venc_reserved;
 
 // ---------------------------------------------------------------------------
 // Hardware register access
@@ -142,12 +145,16 @@ const void *EWLInit(EWLInitParam_t *param) {
     if (param == NULL) {
         return NULL;
     }
-    if (VENC_REG(1U) & ~ASIC_STATUS_FRAME_READY) {
-        __HAL_RCC_VENC_FORCE_RESET();
-        __HAL_RCC_VENC_RELEASE_RESET();
+    // Don't reset the core or drop its pending interrupt under a frame
+    // that another client is running.
+    if (!venc_reserved) {
+        if (VENC_REG(1U) & ~ASIC_STATUS_FRAME_READY) {
+            __HAL_RCC_VENC_FORCE_RESET();
+            __HAL_RCC_VENC_RELEASE_RESET();
+        }
+        atomic_store_explicit(&venc_irq_fired, 0, memory_order_relaxed);
     }
     ewl_inst.clientType = param->clientType;
-    atomic_store_explicit(&venc_irq_fired, 0, memory_order_relaxed);
     return &ewl_inst;
 }
 
@@ -157,16 +164,21 @@ i32 EWLRelease(const void *inst) {
 }
 
 // ---------------------------------------------------------------------------
-// Hardware reservation (single instance; reservation is always granted)
+// Hardware reservation (one frame on the core at a time)
 // ---------------------------------------------------------------------------
 
 i32 EWLReserveHw(const void *inst) {
     (void) inst;
+    if (venc_reserved) {
+        return EWL_ERROR;
+    }
+    venc_reserved = true;
     return EWL_OK;
 }
 
 void EWLReleaseHw(const void *inst) {
     (void) inst;
+    venc_reserved = false;
 }
 
 // ---------------------------------------------------------------------------
