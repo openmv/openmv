@@ -51,9 +51,10 @@ extern void refine_edges(apriltag_detector_t *td, image_u8_t *im_orig, struct qu
 
 #ifdef IMLIB_ENABLE_APRILTAGS
 void imlib_find_apriltags(list_t *out, image_t *ptr, rectangle_t *roi, apriltag_families_t families,
-                          float fx, float fy, float cx, float cy) {
+                          float fx, float fy, float cx, float cy, float quad_sigma) {
     apriltag_detector_t *td = apriltag_detector_create();
     td->nthreads = 1;
+    td->quad_sigma = quad_sigma;
     td->wp = workerpool_create(td->nthreads);
 
     // Create and add requested tag families.
