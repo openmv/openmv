@@ -235,6 +235,7 @@ typedef enum {
     OMV_CSI_IOCTL_FAMILY_GENX320  = 3,
     OMV_CSI_IOCTL_FAMILY_BOSON    = 4,
     OMV_CSI_IOCTL_FAMILY_TOF      = 5,
+    OMV_CSI_IOCTL_FAMILY_PS5520   = 7,
     // Not reachable from Python.
     OMV_CSI_IOCTL_FAMILY_INTERNAL = 15,
 } omv_csi_ioctl_family_t;
@@ -349,6 +350,10 @@ typedef enum {
     // Each zone's depth is its nearest valid reading of the last n frames (1 for none).
     OMV_CSI_IOCTL_TOF_SET_FILTER                  = 0x509,
     OMV_CSI_IOCTL_TOF_GET_FILTER                  = 0x50A,
+
+    // PixArt PS5520.
+    OMV_CSI_IOCTL_PS5520_SET_LTM_ENABLE           = 0x700,
+    OMV_CSI_IOCTL_PS5520_GET_LTM_ENABLE           = 0x701,
 
     // Internal requests, not exported to Python.
     OMV_CSI_IOCTL_UPDATE_AGC_AEC                  = 0xF00,
