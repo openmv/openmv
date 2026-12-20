@@ -2032,7 +2032,7 @@ __weak int omv_csi_snapshot(omv_csi_t *csi, image_t *image, uint32_t flags) {
         if (!(flags & OMV_CSI_FLAG_NO_UPDATE) && omv_csi_match(csi, stream_fb->source)) {
             image_t tmp;
             framebuffer_to_image(csi->fb, &tmp);
-            framebuffer_update_preview(&tmp);
+            framebuffer_update_preview(&tmp, 0);
         }
 
         // Release the previous buffer from used queue -> free queue.

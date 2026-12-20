@@ -25,6 +25,7 @@
  */
 #include <stdio.h>
 #include "py/mphal.h"
+#include "py/runtime.h"
 #include "mpprint.h"
 #include "fmath.h"
 #include "framebuffer.h"
@@ -259,7 +260,7 @@ vbuffer_t *framebuffer_release(framebuffer_t *fb, uint32_t flags) {
     return buffer;
 }
 
-void framebuffer_update_preview(image_t *src) {
+bool framebuffer_update_preview(image_t *src, uint32_t timeout_ms) {
     static int overflow_count = 0;
     framebuffer_t *fb = framebuffer_get(FB_STREAM_ID);
 
@@ -279,12 +280,16 @@ void framebuffer_update_preview(image_t *src) {
 
     // Check if the streaming buffer is disabled, image is NULL or format is not set.
     if (!fb->enabled || !src->data || src->pixfmt == PIXFORMAT_INVALID) {
-        return;
+        return false;
     }
 
-    // Lock the streaming buffer.
-    if (!mutex_try_lock_fair(&fb->lock, MUTEX_TID_OMV)) {
-        return;
+    // Lock the streaming buffer. The lock is fair, so it stays busy until the
+    // IDE has consumed the previous frame: retry until the timeout expires.
+    while (!mutex_try_lock_fair(&fb->lock, MUTEX_TID_OMV)) {
+        if ((mp_hal_ticks_ms() - now) >= timeout_ms) {
+            return false;
+        }
+        mp_event_wait_ms(1);
     }
 
     // Reserve space for header at the beginning
@@ -391,4 +396,18 @@ exit_cleanup:
     #if MICROPY_PY_PROTOCOL
     omv_protocol_send_event(OMV_PROTOCOL_CHANNEL_ID_STREAM, OMV_PROTOCOL_EVENT_NOTIFY, false);
     #endif
+
+    if (overflow) {
+        return false;
+    }
+
+    // Wait until the IDE has consumed the frame; it zeroes the header once read.
+    while (timeout_ms && (header->width || header->height || header->size)) {
+        if ((mp_hal_ticks_ms() - now) >= timeout_ms) {
+            return false;
+        }
+        mp_event_wait_ms(1);
+    }
+
+    return true;
 }

@@ -318,7 +318,7 @@ void py_helper_set_to_framebuffer(image_t *img) {
     if (fb->pending) {
         image_t tmp;
         framebuffer_to_image(fb, &tmp);
-        framebuffer_update_preview(&tmp);
+        framebuffer_update_preview(&tmp, 0);
         fb->pending = false;
     }
 
