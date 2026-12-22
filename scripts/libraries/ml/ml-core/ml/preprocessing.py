@@ -82,7 +82,9 @@ class Normalization:
         if planar and dtype != ord('f'):
             img = image.Image(w, h, pixfmt)
         else:
-            offset = len(buffer) - (w * h * (1 if c == 1 else 2))
+            # Rounded down to even: RGB565 pixels must be 2-byte aligned, and for 8-bit RGB inputs
+            # with an odd width and height the end of the buffer is at an odd offset.
+            offset = (len(buffer) - (w * h * (1 if c == 1 else 2))) & ~1
             img = image.Image(w, h, pixfmt, buffer=memoryview(buffer)[offset:])
 
         # Copy and scale (if needed) the input image to the input buffer.

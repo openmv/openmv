@@ -4304,6 +4304,22 @@ static mp_obj_t py_image_stereo_disparity(size_t n_args, const mp_obj_t *pos_arg
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_stereo_disparity_obj, 1, py_image_stereo_disparity);
 #endif // IMLIB_ENABLE_STEREO_DISPARITY
 
+// imlib accesses pixels in units of their size, and binary rows as 32-bit words. At a misaligned
+// address this faults or reads the wrong bytes on some cores (e.g. with Helium vector loads).
+static void py_image_check_buffer_alignment(const image_t *image) {
+    size_t align = image->bpp;
+
+    if (image->is_compressed) {
+        align = 1;
+    } else if (image->pixfmt == PIXFORMAT_BINARY) {
+        align = sizeof(uint32_t);
+    }
+
+    if ((align > 1) && (((uintptr_t) image->data) % align)) {
+        mp_raise_ValueError(MP_ERROR_TEXT("Buffer is not aligned to the pixel size"));
+    }
+}
+
 mp_obj_t py_image_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw, const mp_obj_t *all_args) {
     enum { ARG_arg, ARG_height, ARG_pixformat, ARG_buffer, ARG_copy_to_fb, ARG_shape, ARG_strides, ARG_scale};
     static const mp_arg_t allowed_args[] = {
@@ -4370,6 +4386,8 @@ mp_obj_t py_image_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw
             if (image_size(&image) > bufinfo.len) {
                 mp_raise_ValueError(MP_ERROR_TEXT("Buffer is too small"));
             }
+
+            py_image_check_buffer_alignment(&image);
         } else {
             image_alloc(&image, image_size(&image));
         }
@@ -4430,6 +4448,8 @@ mp_obj_t py_image_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw
             if (image_size(&image) > bufinfo.len) {
                 mp_raise_ValueError(MP_ERROR_TEXT("Buffer is too small"));
             }
+
+            py_image_check_buffer_alignment(&image);
         } else {
             image_alloc0(&image, image_size(&image));
         }
