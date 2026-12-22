@@ -163,7 +163,7 @@ endif
 	$(SIZE) $(FW_DIR)/$(FIRMWARE).elf
 
 # This target builds the firmware.
-$(FIRMWARE): $(OMV_FIRM_OBJ)
+$(FIRMWARE): $(OMV_FIRM_OBJ) | $(BOOTLOADER)
 	$(ECHO) "GEN linker script"
 	$(PYTHON) $(TOOLS_DIR)/$(GENLINK) --board $(TARGET) \
         --ldscript ports/$(PORT)/$(LDSCRIPT).ld.S -- $(LDSCRIPT_FLAGS) > $(BUILD)/$(LDSCRIPT).lds
