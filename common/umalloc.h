@@ -22,6 +22,26 @@
  * THE SOFTWARE.
  *
  * Unified memory allocator.
+ *
+ * Usage:
+ *
+ * - Use UMA for C working buffers (frame buffers, scratch, DMA buffers). Python
+ *   objects, and memory that should live as long as one, belong on the GC heap.
+ * - uma_malloc(), uma_malign(), uma_calloc() and uma_realloc() raise MemoryError
+ *   on failure. They return NULL only with UMA_MAYBE, or for a size of 0.
+ * - Blocks without UMA_PERSIST are freed by uma_collect(), which runs whenever
+ *   Python code catches an exception (MICROPY_VM_HOOK_EXC). Do not keep them past
+ *   the call that allocated them. C code that calls into Python while holding
+ *   such blocks must wrap the call in uma_collect_lock()/uma_collect_unlock(),
+ *   and unlock on the exception path too (nlr_push(), see modules/py_protocol.c).
+ *   A lock left held disables uma_collect() until a hard reset; uma_init() does
+ *   not clear it.
+ * - uma_init() recreates all pools on soft reset, so UMA_PERSIST blocks do not
+ *   survive one either. Pointers to them in static state must be reset.
+ * - UMA_PERSIST blocks cannot be reallocated: uma_realloc() raises RuntimeError.
+ * - Pools are picked by memory attribute: an exact match first, then a pool that
+ *   shares any attribute, then the UMA_DEFAULT pool. UMA_STRICT allows only an
+ *   exact match.
  */
 #ifndef __UMALLOC_H__
 #define __UMALLOC_H__
@@ -39,15 +59,17 @@
 #define UMA_DMA_D1          (1 << 3)
 #define UMA_DMA_D2          (1 << 4)
 #define UMA_DMA_D3          (1 << 5)
-#define UMA_TRANSIENT       (1 << 6)
+#define UMA_TRANSIENT       (1 << 6)    // Lent out whole by uma_transient_acquire().
 #define UMA_EXTERNAL        (1 << 7)
 #define UMA_MEM_ATTR_MASK   (0xFF)
 
 // Allocation flags (bits 8+)
-#define UMA_MAYBE           (1 << 8)
-#define UMA_STRICT          (1 << 9)
-#define UMA_CACHE           (1 << 10)
-#define UMA_PERSIST         (1 << 11)
+#define UMA_MAYBE           (1 << 8)    // Return NULL on failure instead of raising.
+#define UMA_STRICT          (1 << 9)    // Only use a pool with exactly these attributes.
+#define UMA_CACHE           (1 << 10)   // Align start and size to a cache line. Ignored by
+                                        // uma_malign(). An in-place uma_realloc() keeps the
+                                        // old start, so realloc only cache-aligned blocks.
+#define UMA_PERSIST         (1 << 11)   // Survive uma_collect(). Never in a transient pool.
 
 // Pool properties (bits 16+)
 #define UMA_DEFAULT         (1 << 16)
