@@ -30,10 +30,21 @@
  *
  * MicroPython port configuration.
  */
-#define MICROPY_VM_HOOK_EXC            \
-    do {                               \
-        extern void uma_collect(void); \
-        uma_collect();                 \
+// Collect UMA blocks leaked by a caught exception. If C code may still own
+// them (in a scheduled callback), the collect runs on the VM's next branch.
+#define MICROPY_VM_HOOK_EXC               \
+    do {                                  \
+        extern void uma_collect_vm(void); \
+        uma_collect_vm();                 \
+    } while (0);
+
+#define MICROPY_VM_HOOK_LOOP                      \
+    do {                                          \
+        extern volatile bool uma_collect_pending; \
+        if (uma_collect_pending) {                \
+            extern void uma_collect_vm(void);     \
+            uma_collect_vm();                     \
+        }                                         \
     } while (0);
 
 #define MICROPY_BOARD_BEFORE_PYTHON_EXEC(input_kind, exec_flags) \
