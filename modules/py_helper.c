@@ -25,9 +25,11 @@
  */
 #include "py/obj.h"
 #include "py/runtime.h"
+#include "py/nlr.h"
 #include "framebuffer.h"
 #include "py_helper.h"
 #include "py_assert.h"
+#include "umalloc.h"
 #if defined(MODULE_ULAB_ENABLED)
 #include "ndarray.h"
 #endif // MODULE_ULAB_ENABLED
@@ -353,4 +355,21 @@ void py_helper_get_array_min_n(mp_obj_t obj, size_t min_n, mp_obj_t **items) {
         mp_raise_msg_varg(&mp_type_TypeError,
                           MP_ERROR_TEXT("expected tuple/list of at least %d elements"), (int) min_n);
     }
+}
+
+bool py_helper_call_function_n_is_true(mp_obj_t fun, size_t n_args, const mp_obj_t *args) {
+    // Keep a caught exception in the function, or in the result's __bool__/__len__,
+    // from freeing the caller's UMA blocks.
+    uma_collect_lock();
+
+    nlr_buf_t nlr;
+    if (nlr_push(&nlr) == 0) {
+        bool ret = mp_obj_is_true(mp_call_function_n_kw(fun, n_args, 0, args));
+        nlr_pop();
+        uma_collect_unlock();
+        return ret;
+    }
+
+    uma_collect_unlock();
+    nlr_jump(nlr.ret_val);
 }
