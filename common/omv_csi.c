@@ -329,6 +329,11 @@ void omv_csi_abort_all(void) {
     }
 }
 
+// The image controls of raw sensors are applied by the ISP, in real units.
+static bool omv_csi_isp_controls(omv_csi_t *csi) {
+    return csi->raw_output && csi->isp_update != NULL;
+}
+
 __weak int omv_csi_reset(omv_csi_t *csi, bool hard) {
     // Disable any ongoing frame capture.
     if (csi->power_on) {
@@ -423,6 +428,13 @@ __weak int omv_csi_reset(omv_csi_t *csi, bool hard) {
         csi->reset(csi) != 0) {
         return OMV_CSI_ERROR_CTL_FAILED;
     }
+
+    // The ISP's controls start neutral with the default gamma. Other sensors start at level 0.
+    bool isp_controls = omv_csi_isp_controls(csi);
+    csi->brightness = 0.0f;
+    csi->contrast = isp_controls ? 1.0f : 0.0f;
+    csi->saturation = isp_controls ? 1.0f : 0.0f;
+    csi->gamma = OMV_CSI_GAMMA;
 
     // Reset the ISP state.
     if (csi->raw_output &&
@@ -1090,7 +1102,29 @@ __weak int omv_csi_set_windowing(omv_csi_t *csi, int x, int y, int w, int h) {
     return omv_csi_config(csi, OMV_CSI_CONFIG_WINDOWING);
 }
 
-__weak int omv_csi_set_contrast(omv_csi_t *csi, int level) {
+// Sets an image control applied by the ISP, which keeps the old value if it fails.
+static int omv_csi_set_isp_control(omv_csi_t *csi, float *control, float value) {
+    float old = *control;
+
+    *control = value;
+    int ret = csi->isp_update(csi);
+    if (ret != 0) {
+        *control = old;
+        csi->isp_update(csi);
+        return (ret == OMV_CSI_ERROR_CTL_UNSUPPORTED) ? ret : OMV_CSI_ERROR_CTL_FAILED;
+    }
+
+    return 0;
+}
+
+__weak int omv_csi_set_contrast(omv_csi_t *csi, float level) {
+    if (omv_csi_isp_controls(csi)) {
+        if (!(level >= 0.0f)) {
+            return OMV_CSI_ERROR_INVALID_ARGUMENT;
+        }
+        return omv_csi_set_isp_control(csi, &csi->contrast, level);
+    }
+
     // Check if the control is supported.
     if (csi->set_contrast == NULL) {
         return OMV_CSI_ERROR_CTL_UNSUPPORTED;
@@ -1101,10 +1135,18 @@ __weak int omv_csi_set_contrast(omv_csi_t *csi, int level) {
         return OMV_CSI_ERROR_CTL_FAILED;
     }
 
+    csi->contrast = level;
     return 0;
 }
 
-__weak int omv_csi_set_brightness(omv_csi_t *csi, int level) {
+__weak int omv_csi_set_brightness(omv_csi_t *csi, float level) {
+    if (omv_csi_isp_controls(csi)) {
+        if (!(level >= -1.0f && level <= 1.0f)) {
+            return OMV_CSI_ERROR_INVALID_ARGUMENT;
+        }
+        return omv_csi_set_isp_control(csi, &csi->brightness, level);
+    }
+
     // Check if the control is supported.
     if (csi->set_brightness == NULL) {
         return OMV_CSI_ERROR_CTL_UNSUPPORTED;
@@ -1115,10 +1157,18 @@ __weak int omv_csi_set_brightness(omv_csi_t *csi, int level) {
         return OMV_CSI_ERROR_CTL_FAILED;
     }
 
+    csi->brightness = level;
     return 0;
 }
 
-__weak int omv_csi_set_saturation(omv_csi_t *csi, int level) {
+__weak int omv_csi_set_saturation(omv_csi_t *csi, float level) {
+    if (omv_csi_isp_controls(csi)) {
+        if (!(level >= 0.0f)) {
+            return OMV_CSI_ERROR_INVALID_ARGUMENT;
+        }
+        return omv_csi_set_isp_control(csi, &csi->saturation, level);
+    }
+
     // Check if the control is supported.
     if (csi->set_saturation == NULL) {
         return OMV_CSI_ERROR_CTL_UNSUPPORTED;
@@ -1129,7 +1179,20 @@ __weak int omv_csi_set_saturation(omv_csi_t *csi, int level) {
         return OMV_CSI_ERROR_CTL_FAILED;
     }
 
+    csi->saturation = level;
     return 0;
+}
+
+__weak int omv_csi_set_gamma(omv_csi_t *csi, float gamma) {
+    if (!omv_csi_isp_controls(csi)) {
+        return OMV_CSI_ERROR_CTL_UNSUPPORTED;
+    }
+
+    if (!(gamma > 0.0f)) {
+        return OMV_CSI_ERROR_INVALID_ARGUMENT;
+    }
+
+    return omv_csi_set_isp_control(csi, &csi->gamma, gamma);
 }
 
 __weak int omv_csi_set_gainceiling(omv_csi_t *csi, omv_csi_gainceiling_t gainceiling) {
