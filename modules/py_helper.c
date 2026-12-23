@@ -322,8 +322,12 @@ void py_helper_set_to_framebuffer(image_t *img) {
         fb->pending = false;
     }
 
-    // Resize the frame buffer to fit the biggest uncompressed image.
-    framebuffer_resize(fb, 1, OMV_MAX(image_size(img), fb->u * fb->v * 2));
+    // Resize the frame buffer to fit the biggest uncompressed image, or at least the image.
+    size_t size = OMV_MAX(img->w * img->h, fb->u * fb->v) * 2;
+    if (framebuffer_resize(fb, 1, OMV_MAX(image_size(img), size)) != 0 &&
+        framebuffer_resize(fb, 1, image_size(img)) != 0) {
+        mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("The image doesn't fit in the frame buffer!"));
+    }
 
     // This should never be NULL after resizing the frame buffer.
     vbuffer_t *buffer = framebuffer_acquire(fb, FB_FLAG_FREE | FB_FLAG_PEEK);
