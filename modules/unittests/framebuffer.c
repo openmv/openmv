@@ -280,6 +280,48 @@ static mp_obj_t test_framebuffer_acquire_release(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(test_framebuffer_acquire_release_obj, test_framebuffer_acquire_release);
 
+// Test a failed framebuffer resize leaves it empty
+static mp_obj_t test_framebuffer_resize_fail(void) {
+    framebuffer_t *fb = framebuffer_get(FB_MAINFB_ID);
+    if (fb == NULL) {
+        return mp_const_false;
+    }
+
+    size_t orig_buf_count = fb->buf_count;
+    size_t orig_buf_size = fb->buf_size;
+
+    if (framebuffer_resize(fb, 2, 1024) != 0) {
+        return mp_const_false;
+    }
+
+    // No pool fits this
+    if (framebuffer_resize(fb, 1, 0x40000000) == 0) {
+        framebuffer_resize(fb, orig_buf_count, orig_buf_size);
+        return mp_const_false;
+    }
+
+    // The framebuffer must be empty, with no buffers to acquire
+    if (fb->raw_base != NULL || fb->raw_size != 0 || fb->buf_count != 0 || fb->buf_size != 0 ||
+        framebuffer_writable(fb) || framebuffer_readable(fb) ||
+        framebuffer_acquire(fb, FB_FLAG_FREE | FB_FLAG_PEEK) != NULL ||
+        framebuffer_acquire(fb, FB_FLAG_USED | FB_FLAG_PEEK) != NULL) {
+        framebuffer_resize(fb, orig_buf_count, orig_buf_size);
+        return mp_const_false;
+    }
+
+    // The next resize allocates it again
+    if (framebuffer_resize(fb, 1, 1024) != 0 || !framebuffer_writable(fb)) {
+        framebuffer_resize(fb, orig_buf_count, orig_buf_size);
+        return mp_const_false;
+    }
+
+    // Restore
+    framebuffer_resize(fb, orig_buf_count, orig_buf_size);
+
+    return mp_const_true;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(test_framebuffer_resize_fail_obj, test_framebuffer_resize_fail);
+
 // Module definition
 static const mp_rom_map_elem_t unittest_fb_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_unittest_fb) },
@@ -289,6 +331,7 @@ static const mp_rom_map_elem_t unittest_fb_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_test_framebuffer_resize), MP_ROM_PTR(&test_framebuffer_resize_obj) },
     { MP_ROM_QSTR(MP_QSTR_test_framebuffer_flush), MP_ROM_PTR(&test_framebuffer_flush_obj) },
     { MP_ROM_QSTR(MP_QSTR_test_framebuffer_acquire_release), MP_ROM_PTR(&test_framebuffer_acquire_release_obj) },
+    { MP_ROM_QSTR(MP_QSTR_test_framebuffer_resize_fail), MP_ROM_PTR(&test_framebuffer_resize_fail_obj) },
 };
 
 static MP_DEFINE_CONST_DICT(unittest_fb_module_globals, unittest_fb_module_globals_table);
