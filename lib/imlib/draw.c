@@ -5848,3 +5848,147 @@ int imlib_draw_voxels(image_t *dst_img, const float *centers, int n, float size,
     return ret ? -1 : 0;
 }
 #endif // OMV_GPU_3D_ENABLE
+
+// Flow fields ///////////////////////////////////////////////////////////////
+
+// The Middlebury color wheel (S. Baker et al., "A Database and Evaluation Methodology for
+// Optical Flow", IJCV 2011): the hue is the direction and the saturation the speed.
+#define FLOW_WHEEL_SIZE (15 + 6 + 4 + 11 + 13 + 6)
+
+static void flow_wheel_init(uint8_t wheel[FLOW_WHEEL_SIZE][3]) {
+    // Red-yellow, yellow-green, green-cyan, cyan-blue, blue-magenta and magenta-red.
+    static const uint8_t segment[6] = {15, 6, 4, 11, 13, 6};
+    int k = 0;
+    for (int s = 0; s < 6; s++) {
+        for (int i = 0; i < segment[s]; i++, k++) {
+            uint8_t up = (255 * i) / segment[s];
+            uint8_t down = 255 - up;
+            uint8_t *c = wheel[k];
+            switch (s) {
+                case 0: c[0] = 255; c[1] = up; c[2] = 0; break;
+                case 1: c[0] = down; c[1] = 255; c[2] = 0; break;
+                case 2: c[0] = 0; c[1] = 255; c[2] = up; break;
+                case 3: c[0] = 0; c[1] = down; c[2] = 255; break;
+                case 4: c[0] = up; c[1] = 0; c[2] = 255; break;
+                default: c[0] = 255; c[1] = 0; c[2] = down; break;
+            }
+        }
+    }
+}
+
+// The RGB565 color of the direction of (u, v), scaled by k (0..1). Image coordinates:
+// +u is right, +v is down.
+static int flow_wheel_color(const uint8_t wheel[FLOW_WHEEL_SIZE][3], float u, float v, float k) {
+    float fk = fast_atan2f(v, u) * ((FLOW_WHEEL_SIZE - 1) / (2.0f * IMLIB_PI));
+    int k0 = IM_MAX(IM_MIN((int) fk, FLOW_WHEEL_SIZE - 2), 0);
+    float f = IM_MAX(IM_MIN(fk - k0, 1.0f), 0.0f);
+    int rgb[3];
+    for (int i = 0; i < 3; i++) {
+        rgb[i] = fast_roundf((((1.0f - f) * wheel[k0][i]) + (f * wheel[k0 + 1][i])) * k);
+    }
+    return COLOR_R8_G8_B8_TO_RGB565(rgb[0], rgb[1], rgb[2]);
+}
+
+// An arrow from (x0, y0) to (x1, y1) with a head that scales with its length.
+static void flow_draw_arrow(image_t *img, float x0, float y0, float x1, float y1, int c, int th, bool outline) {
+    float dx = x1 - x0, dy = y1 - y0;
+    float len = fast_sqrtf((dx * dx) + (dy * dy));
+    if (len <= 0.0f) {
+        return;
+    }
+
+    float ux = dx / len, uy = dy / len;
+    float head = IM_MIN(IM_MAX(len * 0.35f, 2.0f), 4.0f + (2.0f * th));
+    // Barbs at +-30 degrees from the shaft (cos 0.866, sin 0.5).
+    int ax = fast_roundf(x1 - (head * ((0.866f * ux) - (0.5f * uy))));
+    int ay = fast_roundf(y1 - (head * ((0.866f * uy) + (0.5f * ux))));
+    int bx = fast_roundf(x1 - (head * ((0.866f * ux) + (0.5f * uy))));
+    int by = fast_roundf(y1 - (head * ((0.866f * uy) - (0.5f * ux))));
+    int sx = fast_roundf(x0), sy = fast_roundf(y0);
+    int ex = fast_roundf(x1), ey = fast_roundf(y1);
+
+    for (int pass = outline ? 0 : 1; pass < 2; pass++) {
+        int pc = pass ? c : 0; // The outline is black.
+        int pth = pass ? th : (th + 2);
+        imlib_draw_line(img, sx, sy, ex, ey, pc, pth);
+        imlib_draw_line(img, ex, ey, ax, ay, pc, pth);
+        imlib_draw_line(img, ex, ey, bx, by, pc, pth);
+    }
+}
+
+void imlib_draw_flow(image_t *img, const float *flow, int fw, int fh, const image_flow_draw_t *p) {
+    const rectangle_t *r = &p->roi;
+    if ((fw <= 0) || (fh <= 0) || (r->w <= 0) || (r->h <= 0)) {
+        return;
+    }
+
+    uint8_t wheel[FLOW_WHEEL_SIZE][3];
+    flow_wheel_init(wheel);
+
+    // Image pixels per flow cell.
+    float cell_w = (float) r->w / fw;
+    float cell_h = (float) r->h / fh;
+
+    float max_speed = p->max_speed;
+    if (max_speed <= 0.0f) {
+        for (int i = 0; i < (fw * fh); i++) {
+            float u = flow[2 * i], v = flow[(2 * i) + 1];
+            max_speed = IM_MAX(max_speed, (u * u) + (v * v));
+        }
+        max_speed = (max_speed > 0.0f) ? fast_sqrtf(max_speed) : 1.0f;
+    }
+    float inv_max = 1.0f / max_speed;
+
+    float cell = IM_MIN(cell_w, cell_h);
+    int step = (p->step > 0) ? p->step : IM_MAX(fast_roundf(16.0f / cell), 1);
+    float pitch = step * cell; // Arrow spacing in pixels.
+    // Colored by direction on RGB565 images, white on the others.
+    bool by_direction = (p->color < 0) && (img->pixfmt == PIXFORMAT_RGB565);
+    int white = (img->pixfmt == PIXFORMAT_BINARY) ? 1 : ((img->pixfmt == PIXFORMAT_GRAYSCALE) ? 255 : 0xFFFF);
+    int fixed_c = (p->color >= 0) ? p->color : white;
+
+    for (int by = 0; by < fh; by += step) {
+        int ny = IM_MIN(step, fh - by);
+        for (int bx = 0; bx < fw; bx += step) {
+            int nx = IM_MIN(step, fw - bx);
+            // The block's mean flow, so arrows show the motion of the area, not one cell.
+            float su = 0.0f, sv = 0.0f, sc = 0.0f;
+            for (int j = by; j < (by + ny); j++) {
+                const float *row = flow + (j * fw * 2);
+                for (int i = bx; i < (bx + nx); i++) {
+                    su += row[2 * i];
+                    sv += row[(2 * i) + 1];
+                    if (p->confidence) {
+                        sc += p->confidence[(j * fw) + i];
+                    }
+                }
+            }
+            su /= (nx * ny);
+            sv /= (nx * ny);
+            if (p->confidence && ((sc / (nx * ny)) < p->min_confidence)) {
+                continue;
+            }
+
+            float speed = fast_sqrtf((su * su) + (sv * sv));
+            if ((speed <= 0.0f) || (speed < p->min_speed)) {
+                continue;
+            }
+
+            float len = (p->scale > 0.0f) ? (speed * p->scale) : (IM_MIN(speed * inv_max, 1.0f) * pitch * 0.9f);
+            if (len < 1.5f) {
+                continue;
+            }
+
+            // Hue by direction, brightness by speed.
+            int c = by_direction ? flow_wheel_color(wheel, su, sv, 0.4f + (0.6f * IM_MIN(speed * inv_max, 1.0f))) :
+                    fixed_c;
+
+            // Centered on the block.
+            float cx = r->x + ((bx + (nx * 0.5f)) * cell_w);
+            float cy = r->y + ((by + (ny * 0.5f)) * cell_h);
+            float hx = (su / speed) * len * 0.5f;
+            float hy = (sv / speed) * len * 0.5f;
+            flow_draw_arrow(img, cx - hx, cy - hy, cx + hx, cy + hy, c, p->thickness, p->outline);
+        }
+    }
+}

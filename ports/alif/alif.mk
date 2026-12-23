@@ -175,7 +175,13 @@ include common/micropy.mk
 
 # Libraries
 ifeq ($(MICROPY_PY_ML_TFLM), 1)
+# TFLM_PROFILE=1 links the library variant that keeps the per-op profiler hooks (the NPU work
+# shows as one ETHOSU op).
+ifeq ($(TFLM_PROFILE), 1)
+LIBS += $(TOP_DIR)/$(TENSORFLOW_DIR)/libtflm/lib/libtflm-$(CPU)-ethosu-release_with_logs.a
+else
 LIBS += $(TOP_DIR)/$(TENSORFLOW_DIR)/libtflm/lib/libtflm-$(CPU)-ethosu-release.a
+endif
 endif
 
 ###################################################

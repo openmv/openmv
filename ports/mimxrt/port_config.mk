@@ -126,7 +126,12 @@ LIBS += $(TOP_DIR)/$(LIBPDM_DIR)/libPDMFilter_CM7_GCC_wc32.a
 endif
 
 ifeq ($(MICROPY_PY_ML_TFLM), 1)
+# TFLM_PROFILE=1 links the library variant that keeps the per-op profiler hooks.
+ifeq ($(TFLM_PROFILE), 1)
+LIBS += $(TOP_DIR)/$(TENSORFLOW_DIR)/libtflm/lib/libtflm-$(CPU)+fp-release_with_logs.a
+else
 LIBS += $(TOP_DIR)/$(TENSORFLOW_DIR)/libtflm/lib/libtflm-$(CPU)+fp-release.a
+endif
 endif
 
 ###################################################
