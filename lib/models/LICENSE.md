@@ -26,5 +26,6 @@ The models in this directory are not all covered by the MIT license of the rest 
 | `yolox_nano_p25_person_256.tflite` | [YOLOX](https://github.com/Megvii-BaseDetection/YOLOX) YOLOX-Nano, tuned on COCO persons, 25% pruned and trained for int8 by OpenMV | Megvii Inc., OpenMV, LLC | [Apache-2.0](licenses/Apache-2.0.txt) |
 | `yolox_nano_p50_person_256.tflite` | [YOLOX](https://github.com/Megvii-BaseDetection/YOLOX) YOLOX-Nano, tuned on COCO persons, 50% pruned and trained for int8 by OpenMV | Megvii Inc., OpenMV, LLC | [Apache-2.0](licenses/Apache-2.0.txt) |
 | `yolox_nano_coco_256.tflite` | [YOLOX](https://github.com/Megvii-BaseDetection/YOLOX) YOLOX-Nano, modified and trained for int8 by OpenMV | Megvii Inc., OpenMV, LLC | [Apache-2.0](licenses/Apache-2.0.txt) |
+| `nanotrack_template.tflite`, `nanotrack_track.tflite` | [SiamTrackers](https://github.com/HonglinChu/SiamTrackers) NanoTrack V3, converted to int8 by OpenMV | Honglin Chu, OpenMV, LLC | [Apache-2.0](licenses/Apache-2.0.txt) |
 | `fomo_face_detection.tflite` | Edge Impulse FOMO face detection model | Edge Impulse | Provided by Edge Impulse and redistributed with their permission |
 | `yolo_lc_192.tflite` | [STM32 AI model zoo](https://github.com/STMicroelectronics/stm32ai-modelzoo) `st_yololcv1`, COCO person | STMicroelectronics | [SLA0044](licenses/SLA0044.txt) |
