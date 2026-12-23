@@ -40,3 +40,7 @@ tools/st/stedgeai
 
 # macOS
 .DS_Store
+
+# WINC unittest network settings (scripts/unittest/tests/winc_sockets.py)
+######################
+scripts/unittest/winc_config.py
