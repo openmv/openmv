@@ -53,6 +53,7 @@ typedef struct jpeg_state {
     volatile uint32_t out_data_len;
     volatile bool input_paused;
     volatile bool output_paused;
+    bool polling;
     JPEG_HandleTypeDef jpeg_descr;
     #if defined(OMV_MDMA_CHANNEL_JPEG_IN)
     MDMA_HandleTypeDef mdma_descr[2];
@@ -60,6 +61,21 @@ typedef struct jpeg_state {
 } jpeg_state_t;
 
 static jpeg_state_t JPEG_state = {};
+
+// Runs scheduled callbacks (e.g. USB) while the codec runs. Pending exceptions are left for
+// the VM, as raising here would free the buffers the codec is still writing to.
+static void jpeg_poll_events(void) {
+    JPEG_state.polling = true;
+    imlib_poll_events_noexc();
+    JPEG_state.polling = false;
+}
+
+// A callback run by jpeg_poll_events() can't start another conversion on the codec.
+static void jpeg_check_busy(void) {
+    if (JPEG_state.polling) {
+        mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("JPEG codec is busy"));
+    }
+}
 
 // JIFF-APP0 header designed to be injected at the start of the JPEG byte stream.
 // Contains a variable sized COM header at the end for cache alignment.
@@ -266,8 +282,8 @@ static void jpeg_compress_get_data(JPEG_HandleTypeDef *hjpeg, uint32_t NbDecoded
 static void jpeg_compress_data_ready(JPEG_HandleTypeDef *hjpeg, uint8_t *pDataOut, uint32_t OutDataLength) {
     #if defined(OMV_MDMA_CHANNEL_JPEG_IN)
     if ((!(((uint32_t) pDataOut) % __SCB_DCACHE_LINE_SIZE)) && (OutDataLength == JPEG_OUTPUT_CHUNK_SIZE)) {
-        // Ensure any cached reads are dropped.
-        SCB_InvalidateDCache_by_Addr((uint32_t *) pDataOut, JPEG_OUTPUT_CHUNK_SIZE);
+        // Drop cached reads, but keep any data the CPU polled from the codec at the end.
+        SCB_CleanInvalidateDCache_by_Addr((uint32_t *) pDataOut, JPEG_OUTPUT_CHUNK_SIZE);
     }
     #endif
 
@@ -301,6 +317,8 @@ int jpeg_compress(image_t *src, image_t *dst, int quality, jpeg_subsampling_t su
     if (src->is_compressed) {
         return -1;
     }
+
+    jpeg_check_busy();
 
     #if (OMV_VENC_CODEC_ENABLE == 1)
     // Try VC8000 first, and fall through to the HW codec if it can't encode this image.
@@ -401,6 +419,7 @@ int jpeg_compress(image_t *src, image_t *dst, int quality, jpeg_subsampling_t su
     for (int y_offset = 0; y_offset < src->h; y_offset += JPEG_MCU_H) {
         uint8_t *mcu_row_buffer_ptr = mcu_row_buffer + (src_w_mcus_bytes * ((y_offset / JPEG_MCU_H) % 2));
         int dy = IM_MIN(JPEG_MCU_H, src->h - y_offset);
+        jpeg_poll_events();
 
         if (JPEG_Info.ChromaSubsampling == JPEG_444_SUBSAMPLING) {
             for (int x_offset = 0; x_offset < src->w; x_offset += JPEG_MCU_W) {
@@ -513,7 +532,7 @@ int jpeg_compress(image_t *src, image_t *dst, int quality, jpeg_subsampling_t su
                     jpeg_overflow = true;
                     goto exit_cleanup;
                 }
-                mp_event_wait_ms(JPEG_CODEC_TIMEOUT - elapsed);
+                jpeg_poll_events();
             }
 
             // Reset the lock.
@@ -535,7 +554,7 @@ int jpeg_compress(image_t *src, image_t *dst, int quality, jpeg_subsampling_t su
             jpeg_overflow = true;
             goto exit_cleanup;
         }
-        mp_event_wait_ms(JPEG_CODEC_TIMEOUT - elapsed);
+        jpeg_poll_events();
     }
 
     // Set output size.
@@ -604,7 +623,9 @@ static void jpeg_decompress_data_ready(JPEG_HandleTypeDef *hjpeg, uint8_t *pData
 
     int remaining = JPEG_state.out_data_len_max - JPEG_state.out_data_len;
 
-    if (!remaining) {
+    // The codec may output more data than the image needs (it sometimes decodes an extra block
+    // for tiny scans), which is dropped.
+    if (remaining <= 0) {
         HAL_JPEG_Pause(hjpeg, JPEG_PAUSE_RESUME_OUTPUT);
         JPEG_state.out_data_len = 0;
         JPEG_state.output_paused = true;
@@ -621,6 +642,8 @@ void jpeg_decompress(image_t *dst, image_t *src) {
         mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("Non-Baseline JPEGs are not supported."));
     }
 
+    jpeg_check_busy();
+
     // Ensure src data is cache algined for MDMA and a multiple of fifo input size in bytes.
     JPEG_state.in_data_len = src->size;
     uint32_t diff = JPEG_state.in_data_len % JPEG_INPUT_FIFO_BYTES;
@@ -629,9 +652,13 @@ void jpeg_decompress(image_t *dst, image_t *src) {
         JPEG_state.in_data_len += JPEG_INPUT_FIFO_BYTES - diff;
     }
 
+    // jpeg_decompress_get_data() advances pJpegInBuffPtr, so keep the copy's start to free it.
+    uint8_t *in_copy = NULL;
+
     if (((uint32_t) src->data) % __SCB_DCACHE_LINE_SIZE) {
         // Copy to cache aligned buffer.
-        JPEG_state.jpeg_descr.pJpegInBuffPtr = uma_malloc(JPEG_state.in_data_len, UMA_CACHE);
+        in_copy = uma_malloc(JPEG_state.in_data_len, UMA_CACHE);
+        JPEG_state.jpeg_descr.pJpegInBuffPtr = in_copy;
         memcpy(JPEG_state.jpeg_descr.pJpegInBuffPtr, src->data, src->size);
     } else {
         JPEG_state.jpeg_descr.pJpegInBuffPtr = src->data;
@@ -649,6 +676,7 @@ void jpeg_decompress(image_t *dst, image_t *src) {
                     temp, JPEG_OUTPUT_CHUNK_SIZE, JPEG_CODEC_TIMEOUT);
 
     if ((src->w != JPEG_state.jpeg_descr.Conf.ImageWidth) || (src->h != JPEG_state.jpeg_descr.Conf.ImageHeight)) {
+        uma_free(in_copy);
         mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("JPEG Geometry does not match Image Object Geometry!"));
     }
 
@@ -717,9 +745,7 @@ void jpeg_decompress(image_t *dst, image_t *src) {
             SCB_InvalidateDCache_by_Addr((uint32_t *) dst->data, image_size(dst));
         }
     } else if (JPEG_state.jpeg_descr.Conf.ColorSpace == JPEG_CMYK_COLORSPACE) {
-        if (((uint32_t) src->data) % __SCB_DCACHE_LINE_SIZE) {
-            uma_free(JPEG_state.jpeg_descr.pJpegInBuffPtr);
-        }
+        uma_free(in_copy);
         mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("Unsupported JPEG!"));
     }
 
@@ -750,6 +776,7 @@ void jpeg_decompress(image_t *dst, image_t *src) {
 
     for (int y_offset = 0; y_offset < src->h; y_offset += mcu_h) {
         int h = y_offset / mcu_h;
+        jpeg_poll_events();
         uint8_t *this_mcu_row_buffer_ptr = mcu_row_buffer + (dst_w_mcus_bytes * (h % 2));
         uint8_t *next_mcu_row_buffer_ptr = mcu_row_buffer + (dst_w_mcus_bytes * ((h + 1) % 2));
         int dy = IM_MIN(mcu_h, src->h - y_offset);
@@ -768,7 +795,7 @@ void jpeg_decompress(image_t *dst, image_t *src) {
             if (elapsed > JPEG_CODEC_TIMEOUT) {
                 goto exit_cleanup;
             }
-            mp_event_wait_ms(JPEG_CODEC_TIMEOUT - elapsed);
+            jpeg_poll_events();
         }
 
         if ((y_offset + mcu_h) < src->h) {
@@ -782,8 +809,8 @@ void jpeg_decompress(image_t *dst, image_t *src) {
         }
 
         #if defined(OMV_MDMA_CHANNEL_JPEG_IN)
-        // Ensure any cached reads are dropped.
-        SCB_InvalidateDCache_by_Addr((uint32_t *) this_mcu_row_buffer_ptr, dst_w_mcus_bytes);
+        // Drop cached reads, but keep any data the CPU polled from the codec at the end.
+        SCB_CleanInvalidateDCache_by_Addr((uint32_t *) this_mcu_row_buffer_ptr, dst_w_mcus_bytes);
         #endif
 
         if (JPEG_state.jpeg_descr.Conf.ColorSpace == JPEG_GRAYSCALE_COLORSPACE) {
@@ -917,7 +944,7 @@ void jpeg_decompress(image_t *dst, image_t *src) {
                                         if (dx & 1) {
                                             rp[2] = Y0[2];
                                         }
-                                    } else {
+                                    } else if (dx >= 1) {
                                         *rp = *Y0;
                                     }
 
@@ -955,18 +982,6 @@ void jpeg_decompress(image_t *dst, image_t *src) {
                 }
             }
         }
-
-        if ((y_offset + mcu_h) >= src->h) {
-            // last row
-            for (mp_uint_t tick_start = mp_hal_ticks_ms();
-                 HAL_JPEG_GetState(&JPEG_state.jpeg_descr) == HAL_JPEG_STATE_BUSY_DECODING; ) {
-                mp_uint_t elapsed = mp_hal_ticks_ms() - tick_start;
-                if (elapsed > JPEG_CODEC_TIMEOUT) {
-                    goto exit_cleanup;
-                }
-                mp_event_wait_ms(JPEG_CODEC_TIMEOUT - elapsed);
-            }
-        }
     }
 
 exit_cleanup:
@@ -982,9 +997,7 @@ exit_cleanup:
         HAL_DMA2D_DeInit(&DMA2D_Handle);
     }
 
-    if (((uint32_t) src->data) % __SCB_DCACHE_LINE_SIZE) {
-        uma_free(JPEG_state.jpeg_descr.pJpegInBuffPtr); // after DMA is aborted
-    }
+    uma_free(in_copy); // after DMA is aborted
 }
 
 void imlib_hardware_jpeg_init() {
