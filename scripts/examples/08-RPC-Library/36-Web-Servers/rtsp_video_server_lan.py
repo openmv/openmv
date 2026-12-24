@@ -35,6 +35,8 @@ csi0.framesize(csi.VGA)
 network_if = network.LAN()
 network_if.active(True)
 network_if.ifconfig("dhcp")
+while network_if.ifconfig()[0] == "0.0.0.0":  # Wait for DHCP to assign an address.
+    time.sleep_ms(100)
 
 # Setup RTSP Server
 
