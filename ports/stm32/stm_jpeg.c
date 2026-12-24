@@ -299,6 +299,26 @@ static void jpeg_dma_finish_lost_abort(void) {
 }
 #endif
 
+// After a DMA error the HAL leaves the codec (and channel) in an error state, which fails every
+// later conversion. The abort has stopped the codec, so reset the error states.
+static void jpeg_abort(void) {
+    HAL_JPEG_Abort(&JPEG_state.jpeg_descr);
+    #if defined(OMV_HPDMA_CHANNEL_JPEG_IN)
+    for (int i = 0; i < JPEG_DMA_DESCR_COUNT; i++) {
+        DMA_HandleTypeDef *hdma = &JPEG_state.dma_descr[i];
+        if (HAL_DMA_GetState(hdma) == HAL_DMA_STATE_ERROR) {
+            hdma->Instance->CCR |= DMA_CCR_RESET;
+            hdma->ErrorCode = HAL_DMA_ERROR_NONE;
+            hdma->State = HAL_DMA_STATE_READY;
+        }
+    }
+    #endif
+    if (JPEG_state.jpeg_descr.State == HAL_JPEG_STATE_ERROR) {
+        JPEG_state.jpeg_descr.ErrorCode = HAL_JPEG_ERROR_NONE;
+        JPEG_state.jpeg_descr.State = HAL_JPEG_STATE_READY;
+    }
+}
+
 static void jpeg_compress_get_data(JPEG_HandleTypeDef *hjpeg, uint32_t NbDecodedData) {
     // Feed the rest of a transfer larger than the DMA can move at once.
     JPEG_state.in_data_len -= NbDecodedData;
@@ -637,7 +657,7 @@ int jpeg_compress(image_t *src, image_t *dst, int quality, jpeg_subsampling_t su
 
 exit_cleanup:
     // Cleanup jpeg state.
-    HAL_JPEG_Abort(&JPEG_state.jpeg_descr);
+    jpeg_abort();
     HAL_JPEG_UnRegisterDataReadyCallback(&JPEG_state.jpeg_descr);
     HAL_JPEG_UnRegisterGetDataCallback(&JPEG_state.jpeg_descr);
 
@@ -744,7 +764,7 @@ void jpeg_decompress(image_t *dst, image_t *src) {
     }
 
     // Abort here, not in the IRQ, as the abort waits on the tick for the codec to stop.
-    HAL_JPEG_Abort(&JPEG_state.jpeg_descr);
+    jpeg_abort();
 
     // The stream ended before its first output, so the decode can't finish either.
     if (header_timeout) {
@@ -1083,7 +1103,7 @@ void jpeg_decompress(image_t *dst, image_t *src) {
 exit_cleanup:
 
     // Cleanup jpeg state.
-    HAL_JPEG_Abort(&JPEG_state.jpeg_descr);
+    jpeg_abort();
     HAL_JPEG_UnRegisterDataReadyCallback(&JPEG_state.jpeg_descr);
     HAL_JPEG_UnRegisterGetDataCallback(&JPEG_state.jpeg_descr);
 
@@ -1165,7 +1185,7 @@ void imlib_hardware_jpeg_init() {
 
 void imlib_hardware_jpeg_deinit() {
     memset(&JPEG_state.jpeg_descr.Conf, 0, sizeof(JPEG_ConfTypeDef));
-    HAL_JPEG_Abort(&JPEG_state.jpeg_descr);
+    jpeg_abort();
     #if defined(OMV_MDMA_CHANNEL_JPEG_IN)
     HAL_MDMA_DeInit(&JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT]);
     HAL_MDMA_DeInit(&JPEG_state.dma_descr[JPEG_DMA_DESCR_IN]);
