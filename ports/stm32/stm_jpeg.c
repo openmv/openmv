@@ -53,6 +53,7 @@ typedef struct jpeg_state {
     volatile uint32_t out_data_len;
     volatile bool input_paused;
     volatile bool output_paused;
+    bool polling;
     JPEG_HandleTypeDef jpeg_descr;
     #if defined(OMV_MDMA_CHANNEL_JPEG_IN)
     MDMA_HandleTypeDef mdma_descr[2];
@@ -64,7 +65,16 @@ static jpeg_state_t JPEG_state = {};
 // Runs scheduled callbacks (e.g. USB) while the codec runs. Pending exceptions are left for
 // the VM, as raising here would free the buffers the codec is still writing to.
 static void jpeg_poll_events(void) {
+    JPEG_state.polling = true;
     imlib_poll_events_noexc();
+    JPEG_state.polling = false;
+}
+
+// A callback run by jpeg_poll_events() can't start another conversion on the codec.
+static void jpeg_check_busy(void) {
+    if (JPEG_state.polling) {
+        mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("JPEG codec is busy"));
+    }
 }
 
 // JIFF-APP0 header designed to be injected at the start of the JPEG byte stream.
@@ -307,6 +317,8 @@ int jpeg_compress(image_t *src, image_t *dst, int quality, jpeg_subsampling_t su
     if (src->is_compressed) {
         return -1;
     }
+
+    jpeg_check_busy();
 
     #if (OMV_VENC_CODEC_ENABLE == 1)
     // Try VC8000 first, and fall through to the HW codec if it can't encode this image.
@@ -629,6 +641,8 @@ void jpeg_decompress(image_t *dst, image_t *src) {
     if (!jpeg_is_valid(src)) {
         mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("Non-Baseline JPEGs are not supported."));
     }
+
+    jpeg_check_busy();
 
     // Ensure src data is cache algined for MDMA and a multiple of fifo input size in bytes.
     JPEG_state.in_data_len = src->size;
