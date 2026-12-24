@@ -53,6 +53,7 @@ typedef struct jpeg_state {
     volatile uint32_t out_data_len;
     volatile bool input_paused;
     volatile bool output_paused;
+    bool polling;
     JPEG_HandleTypeDef jpeg_descr;
     #if defined(OMV_MDMA_CHANNEL_JPEG_IN)
     MDMA_HandleTypeDef mdma_descr[2];
@@ -64,7 +65,16 @@ static jpeg_state_t JPEG_state = {};
 // Runs scheduled callbacks (e.g. USB) while the codec runs. Pending exceptions are left for
 // the VM, as raising here would free the buffers the codec is still writing to.
 static void jpeg_poll_events(void) {
+    JPEG_state.polling = true;
     imlib_poll_events_noexc();
+    JPEG_state.polling = false;
+}
+
+// A callback run while the codec runs can't start another conversion on it.
+static void jpeg_check_busy(void) {
+    if (JPEG_state.polling) {
+        mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("JPEG codec is busy"));
+    }
 }
 
 // JIFF-APP0 header designed to be injected at the start of the JPEG byte stream.
@@ -181,6 +191,9 @@ static int jpeg_compress_vc8000(image_t *src, image_t *dst, int quality, jpeg_su
     // Drop any writes to dest.
     SCB_InvalidateDCache_by_Addr((uint32_t *) dst->data, dst->size);
 
+    // EWLWaitHwRdy() runs scheduled callbacks, which can't start another conversion.
+    JPEG_state.polling = true;
+
     for (mp_uint_t tickstart = mp_hal_ticks_ms(); ret == JPEGENC_RESTART_INTERVAL; ) {
         mp_uint_t elapsed = mp_hal_ticks_ms() - tickstart;
 
@@ -235,6 +248,7 @@ static int jpeg_compress_vc8000(image_t *src, image_t *dst, int quality, jpeg_su
 
 exit_cleanup:
 
+    JPEG_state.polling = false;
     JpegEncRelease(inst);
 
     if (jpeg_error && owned) {
@@ -305,6 +319,11 @@ static void jpeg_compress_data_ready(JPEG_HandleTypeDef *hjpeg, uint8_t *pDataOu
 
 int jpeg_compress(image_t *src, image_t *dst, int quality, jpeg_subsampling_t subsampling) {
     if (src->is_compressed) {
+        return -1;
+    }
+
+    // Fail instead of raising, since the caller may hold the preview lock.
+    if (JPEG_state.polling) {
         return -1;
     }
 
@@ -629,6 +648,8 @@ void jpeg_decompress(image_t *dst, image_t *src) {
     if (!jpeg_is_valid(src)) {
         mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("Non-Baseline JPEGs are not supported."));
     }
+
+    jpeg_check_busy();
 
     // Ensure src data is cache algined for MDMA and a multiple of fifo input size in bytes.
     JPEG_state.in_data_len = src->size;
