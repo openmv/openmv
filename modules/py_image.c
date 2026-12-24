@@ -3741,14 +3741,15 @@ static const qstr apriltag_fields[] = {
 };
 
 static mp_obj_t py_image_find_apriltags(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
-    enum { ARG_roi, ARG_families, ARG_fx, ARG_fy, ARG_cx, ARG_cy };
+    enum { ARG_roi, ARG_families, ARG_fx, ARG_fy, ARG_cx, ARG_cy, ARG_quad_sigma };
     static const mp_arg_t allowed_args[] = {
-        { MP_QSTR_roi,      MP_ARG_OBJ | MP_ARG_KW_ONLY, {.u_rom_obj = MP_ROM_NONE} },
-        { MP_QSTR_families, MP_ARG_INT | MP_ARG_KW_ONLY, {.u_int = TAG36H11} },
-        { MP_QSTR_fx,       MP_ARG_OBJ | MP_ARG_KW_ONLY, {.u_rom_obj = MP_ROM_NONE} },
-        { MP_QSTR_fy,       MP_ARG_OBJ | MP_ARG_KW_ONLY, {.u_rom_obj = MP_ROM_NONE} },
-        { MP_QSTR_cx,       MP_ARG_OBJ | MP_ARG_KW_ONLY, {.u_rom_obj = MP_ROM_NONE} },
-        { MP_QSTR_cy,       MP_ARG_OBJ | MP_ARG_KW_ONLY, {.u_rom_obj = MP_ROM_NONE} },
+        { MP_QSTR_roi,        MP_ARG_OBJ | MP_ARG_KW_ONLY, {.u_rom_obj = MP_ROM_NONE} },
+        { MP_QSTR_families,   MP_ARG_INT | MP_ARG_KW_ONLY, {.u_int = TAG36H11} },
+        { MP_QSTR_fx,         MP_ARG_OBJ | MP_ARG_KW_ONLY, {.u_rom_obj = MP_ROM_NONE} },
+        { MP_QSTR_fy,         MP_ARG_OBJ | MP_ARG_KW_ONLY, {.u_rom_obj = MP_ROM_NONE} },
+        { MP_QSTR_cx,         MP_ARG_OBJ | MP_ARG_KW_ONLY, {.u_rom_obj = MP_ROM_NONE} },
+        { MP_QSTR_cy,         MP_ARG_OBJ | MP_ARG_KW_ONLY, {.u_rom_obj = MP_ROM_NONE} },
+        { MP_QSTR_quad_sigma, MP_ARG_OBJ | MP_ARG_KW_ONLY, {.u_rom_obj = MP_ROM_NONE} },
     };
     image_t *image = py_helper_arg_to_image(pos_args[0], ARG_IMAGE_ANY);
     mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
@@ -3770,9 +3771,11 @@ static mp_obj_t py_image_find_apriltags(size_t n_args, const mp_obj_t *pos_args,
     float cx = py_helper_arg_to_float(args[ARG_cx].u_obj, image->w * 0.5f);
     // Use the image versus the roi here since the image should be projected from the camera center.
     float cy = py_helper_arg_to_float(args[ARG_cy].u_obj, image->h * 0.5f);
+    // Blur (or sharpen if negative) the decimated image used to find quads.
+    float quad_sigma = py_helper_arg_to_float(args[ARG_quad_sigma].u_obj, 0.0f);
 
     list_t out;
-    imlib_find_apriltags(&out, image, &roi, families, fx, fy, cx, cy);
+    imlib_find_apriltags(&out, image, &roi, families, fx, fy, cx, cy, quad_sigma);
 
     mp_obj_list_t *objects_list = mp_obj_new_list(list_size(&out), NULL);
     for (size_t i = 0; list_size(&out); i++) {
