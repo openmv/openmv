@@ -40,12 +40,20 @@
 #endif // OMV_VENC_CODEC_ENABLE
 
 #define JPEG_CODEC_TIMEOUT          (1000)
+// MCU rows per DMA transfer. The STM32N6 uses 2: its HPDMA stalls the codec if a transfer ends
+// after an odd number of 64-byte blocks, and two rows are always an even number.
+#ifndef OMV_JPEG_DMA_ROWS
+#define OMV_JPEG_DMA_ROWS           (1)
+#endif
 #define JPEG_OUTPUT_CHUNK_SIZE      (512) // The minimum output buffer size is 2x this - so 1KB.
-#define JPEG_MAX_MDMA_BLOCK_SIZE    (65536UL) // Maximum bytes MDMA can transfer at once.
 #define JPEG_INPUT_FIFO_BYTES       (32)
 #define JPEG_OUTPUT_FIFO_BYTES      (32)
-#define JPEG_MDMA_IN                (0)
-#define JPEG_MDMA_OUT               (1)
+
+typedef enum {
+    JPEG_DMA_DESCR_IN,      // memory -> codec input FIFO
+    JPEG_DMA_DESCR_OUT,     // codec output FIFO -> memory
+    JPEG_DMA_DESCR_COUNT
+} jpeg_dma_descr_t;
 
 typedef struct jpeg_state {
     volatile uint32_t in_data_len;
@@ -53,13 +61,31 @@ typedef struct jpeg_state {
     volatile uint32_t out_data_len;
     volatile bool input_paused;
     volatile bool output_paused;
+    bool polling;
     JPEG_HandleTypeDef jpeg_descr;
     #if defined(OMV_MDMA_CHANNEL_JPEG_IN)
-    MDMA_HandleTypeDef mdma_descr[2];
+    MDMA_HandleTypeDef dma_descr[JPEG_DMA_DESCR_COUNT];
+    #elif defined(OMV_HPDMA_CHANNEL_JPEG_IN)
+    DMA_HandleTypeDef dma_descr[JPEG_DMA_DESCR_COUNT];
     #endif
 } jpeg_state_t;
 
 static jpeg_state_t JPEG_state = {};
+
+// Runs scheduled callbacks (e.g. USB) while the codec runs. Pending exceptions are left for
+// the VM, as raising here would free the buffers the codec is still writing to.
+static void jpeg_poll_events(void) {
+    JPEG_state.polling = true;
+    imlib_poll_events_noexc();
+    JPEG_state.polling = false;
+}
+
+// A callback run by jpeg_poll_events() can't start another conversion on the codec.
+static void jpeg_check_busy(void) {
+    if (JPEG_state.polling) {
+        mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("JPEG codec is busy"));
+    }
+}
 
 // JIFF-APP0 header designed to be injected at the start of the JPEG byte stream.
 // Contains a variable sized COM header at the end for cache alignment.
@@ -250,24 +276,66 @@ void JPEG_IRQHandler() {
 #if defined(OMV_MDMA_CHANNEL_JPEG_IN)
 void jpeg_mdma_irq_handler(void) {
     if (MDMA->GISR0 & (1 << OMV_MDMA_CHANNEL_JPEG_IN)) {
-        HAL_MDMA_IRQHandler(&JPEG_state.mdma_descr[JPEG_MDMA_IN]);
+        HAL_MDMA_IRQHandler(&JPEG_state.dma_descr[JPEG_DMA_DESCR_IN]);
     }
     if (MDMA->GISR0 & (1 << OMV_MDMA_CHANNEL_JPEG_OUT)) {
-        HAL_MDMA_IRQHandler(&JPEG_state.mdma_descr[JPEG_MDMA_OUT]);
+        HAL_MDMA_IRQHandler(&JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT]);
     }
 }
 #endif
 
+#if defined(OMV_HPDMA_CHANNEL_JPEG_IN)
+// The STM32N6 HAL handles the end of conversion by aborting the output DMA and finishing the
+// encode/decode from the abort callback. When the output DMA completes at that moment, the abort
+// never takes (HAL_DMA_Abort_IT can't abort a completed channel), and the callback never runs.
+// Do what the HAL's abort completion would have done.
+static void jpeg_dma_finish_lost_abort(void) {
+    DMA_HandleTypeDef *hdma = JPEG_state.jpeg_descr.hdmaout;
+    if ((HAL_DMA_GetState(hdma) != HAL_DMA_STATE_BUSY) && (!(hdma->Instance->CCR & DMA_CCR_EN))) {
+        hdma->Instance->CCR |= DMA_CCR_RESET;
+        hdma->State = HAL_DMA_STATE_READY;
+        hdma->XferAbortCallback(hdma);
+    }
+}
+#endif
+
+// After a DMA error the HAL leaves the codec (and channel) in an error state, which fails every
+// later conversion. The abort has stopped the codec, so reset the error states.
+static void jpeg_abort(void) {
+    HAL_JPEG_Abort(&JPEG_state.jpeg_descr);
+    #if defined(OMV_HPDMA_CHANNEL_JPEG_IN)
+    for (int i = 0; i < JPEG_DMA_DESCR_COUNT; i++) {
+        DMA_HandleTypeDef *hdma = &JPEG_state.dma_descr[i];
+        if (HAL_DMA_GetState(hdma) == HAL_DMA_STATE_ERROR) {
+            hdma->Instance->CCR |= DMA_CCR_RESET;
+            hdma->ErrorCode = HAL_DMA_ERROR_NONE;
+            hdma->State = HAL_DMA_STATE_READY;
+        }
+    }
+    #endif
+    if (JPEG_state.jpeg_descr.State == HAL_JPEG_STATE_ERROR) {
+        JPEG_state.jpeg_descr.ErrorCode = HAL_JPEG_ERROR_NONE;
+        JPEG_state.jpeg_descr.State = HAL_JPEG_STATE_READY;
+    }
+}
+
 static void jpeg_compress_get_data(JPEG_HandleTypeDef *hjpeg, uint32_t NbDecodedData) {
+    // Feed the rest of a transfer larger than the DMA can move at once.
+    JPEG_state.in_data_len -= NbDecodedData;
+    if (JPEG_state.in_data_len) {
+        hjpeg->pJpegInBuffPtr += NbDecodedData;
+        HAL_JPEG_ConfigInputBuffer(hjpeg, hjpeg->pJpegInBuffPtr, IM_MIN(JPEG_state.in_data_len, OMV_JPEG_DMA_MAX_BLOCK_SIZE));
+        return;
+    }
     HAL_JPEG_Pause(hjpeg, JPEG_PAUSE_RESUME_INPUT);
     JPEG_state.input_paused = true;
 }
 
 static void jpeg_compress_data_ready(JPEG_HandleTypeDef *hjpeg, uint8_t *pDataOut, uint32_t OutDataLength) {
-    #if defined(OMV_MDMA_CHANNEL_JPEG_IN)
+    #if OMV_JPEG_DMA_ENABLE
     if ((!(((uint32_t) pDataOut) % __SCB_DCACHE_LINE_SIZE)) && (OutDataLength == JPEG_OUTPUT_CHUNK_SIZE)) {
-        // Ensure any cached reads are dropped.
-        SCB_InvalidateDCache_by_Addr((uint32_t *) pDataOut, JPEG_OUTPUT_CHUNK_SIZE);
+        // Drop cached reads, but keep any data the CPU polled from the codec at the end.
+        SCB_CleanInvalidateDCache_by_Addr((uint32_t *) pDataOut, JPEG_OUTPUT_CHUNK_SIZE);
     }
     #endif
 
@@ -281,7 +349,7 @@ static void jpeg_compress_data_ready(JPEG_HandleTypeDef *hjpeg, uint8_t *pDataOu
     } else {
         uint8_t *new_pDataOut = pDataOut + OutDataLength;
 
-        #if defined(OMV_MDMA_CHANNEL_JPEG_IN)
+        #if OMV_JPEG_DMA_ENABLE
         // DMA will write data to the output buffer in __SCB_DCACHE_LINE_SIZE aligned chunks. At the
         // end of JPEG compression the processor will manually transfer the remaining parts of the
         // image in randomly aligned chunks. We only want to invalidate the cache of the output
@@ -301,6 +369,8 @@ int jpeg_compress(image_t *src, image_t *dst, int quality, jpeg_subsampling_t su
     if (src->is_compressed) {
         return -1;
     }
+
+    jpeg_check_busy();
 
     #if (OMV_VENC_CODEC_ENABLE == 1)
     // Try VC8000 first, and fall through to the HW codec if it can't encode this image.
@@ -356,7 +426,7 @@ int jpeg_compress(image_t *src, image_t *dst, int quality, jpeg_subsampling_t su
     int mcu_w = (JPEG_Info.ChromaSubsampling == JPEG_444_SUBSAMPLING) ? JPEG_MCU_W : (JPEG_MCU_W * 2);
     int src_w_mcus = (src->w + mcu_w - 1) / mcu_w;
     int src_w_mcus_bytes = src_w_mcus * mcu_size;
-    int src_w_mcus_bytes_2 = src_w_mcus_bytes * 2;
+    int src_w_mcus_bytes_2 = src_w_mcus_bytes * 2 * OMV_JPEG_DMA_ROWS;
 
     uint32_t alloc_size = dst->size;
     bool owned = false;
@@ -399,8 +469,10 @@ int jpeg_compress(image_t *src, image_t *dst, int quality, jpeg_subsampling_t su
     JPEG_state.output_paused = false;
 
     for (int y_offset = 0; y_offset < src->h; y_offset += JPEG_MCU_H) {
-        uint8_t *mcu_row_buffer_ptr = mcu_row_buffer + (src_w_mcus_bytes * ((y_offset / JPEG_MCU_H) % 2));
+        int row = (y_offset / JPEG_MCU_H) % OMV_JPEG_DMA_ROWS; // row in this DMA transfer
+        uint8_t *mcu_row_buffer_ptr = mcu_row_buffer + (src_w_mcus_bytes * ((y_offset / JPEG_MCU_H) % (OMV_JPEG_DMA_ROWS * 2)));
         int dy = IM_MIN(JPEG_MCU_H, src->h - y_offset);
+        jpeg_poll_events();
 
         if (JPEG_Info.ChromaSubsampling == JPEG_444_SUBSAMPLING) {
             for (int x_offset = 0; x_offset < src->w; x_offset += JPEG_MCU_W) {
@@ -487,21 +559,29 @@ int jpeg_compress(image_t *src, image_t *dst, int quality, jpeg_subsampling_t su
             }
         }
 
-        #if defined(OMV_MDMA_CHANNEL_JPEG_IN)
+        #if OMV_JPEG_DMA_ENABLE
         // Flush the MCU row for DMA...
         SCB_CleanDCache_by_Addr((uint32_t *) mcu_row_buffer_ptr, src_w_mcus_bytes);
         #endif
 
-        if (!y_offset) {
-            #if defined(OMV_MDMA_CHANNEL_JPEG_IN)
+        // Start a transfer once its rows are ready.
+        if (((row + 1) < OMV_JPEG_DMA_ROWS) && ((y_offset + JPEG_MCU_H) < src->h)) {
+            continue;
+        }
+        uint8_t *xfer_ptr = mcu_row_buffer_ptr - (src_w_mcus_bytes * row);
+        uint32_t xfer_len = src_w_mcus_bytes * (row + 1);
+
+        if (y_offset < (JPEG_MCU_H * OMV_JPEG_DMA_ROWS)) {
+            JPEG_state.in_data_len = xfer_len;
+            #if OMV_JPEG_DMA_ENABLE
             // Invalidate the output buffer.
             SCB_InvalidateDCache_by_Addr(dma_buffer, JPEG_OUTPUT_CHUNK_SIZE);
             // Start the DMA process off on the first row of MCUs.
-            HAL_JPEG_Encode_DMA(&JPEG_state.jpeg_descr, mcu_row_buffer_ptr, src_w_mcus_bytes, dma_buffer,
-                                JPEG_OUTPUT_CHUNK_SIZE);
+            HAL_JPEG_Encode_DMA(&JPEG_state.jpeg_descr, xfer_ptr, IM_MIN(xfer_len, OMV_JPEG_DMA_MAX_BLOCK_SIZE),
+                                dma_buffer, JPEG_OUTPUT_CHUNK_SIZE);
             #else
-            HAL_JPEG_Encode_IT(&JPEG_state.jpeg_descr, mcu_row_buffer_ptr, src_w_mcus_bytes, dma_buffer,
-                               JPEG_OUTPUT_CHUNK_SIZE);
+            HAL_JPEG_Encode_IT(&JPEG_state.jpeg_descr, xfer_ptr, IM_MIN(xfer_len, OMV_JPEG_DMA_MAX_BLOCK_SIZE),
+                               dma_buffer, JPEG_OUTPUT_CHUNK_SIZE);
             #endif
         } else {
 
@@ -513,13 +593,14 @@ int jpeg_compress(image_t *src, image_t *dst, int quality, jpeg_subsampling_t su
                     jpeg_overflow = true;
                     goto exit_cleanup;
                 }
-                mp_event_wait_ms(JPEG_CODEC_TIMEOUT - elapsed);
+                jpeg_poll_events();
             }
 
             // Reset the lock.
             JPEG_state.input_paused = false;
             // Restart the DMA process on the next row of MCUs (that were already prepared).
-            HAL_JPEG_ConfigInputBuffer(&JPEG_state.jpeg_descr, mcu_row_buffer_ptr, src_w_mcus_bytes);
+            JPEG_state.in_data_len = xfer_len;
+            HAL_JPEG_ConfigInputBuffer(&JPEG_state.jpeg_descr, xfer_ptr, IM_MIN(xfer_len, OMV_JPEG_DMA_MAX_BLOCK_SIZE));
             HAL_JPEG_Resume(&JPEG_state.jpeg_descr, JPEG_PAUSE_RESUME_INPUT);
         }
     }
@@ -529,13 +610,18 @@ int jpeg_compress(image_t *src, image_t *dst, int quality, jpeg_subsampling_t su
 
     for (mp_uint_t tickstart = mp_hal_ticks_ms();
          HAL_JPEG_GetState(&JPEG_state.jpeg_descr) == HAL_JPEG_STATE_BUSY_ENCODING; ) {
+        #if defined(OMV_HPDMA_CHANNEL_JPEG_IN)
+        if (OMV_JPEG_DMA_ENABLE) {
+            jpeg_dma_finish_lost_abort();
+        }
+        #endif
         mp_uint_t elapsed = mp_hal_ticks_ms() - tickstart;
         if (JPEG_state.output_paused || (elapsed > JPEG_CODEC_TIMEOUT)) {
             memset(&JPEG_state.jpeg_descr.Conf, 0, sizeof(JPEG_ConfTypeDef));
             jpeg_overflow = true;
             goto exit_cleanup;
         }
-        mp_event_wait_ms(JPEG_CODEC_TIMEOUT - elapsed);
+        jpeg_poll_events();
     }
 
     // Set output size.
@@ -571,7 +657,7 @@ int jpeg_compress(image_t *src, image_t *dst, int quality, jpeg_subsampling_t su
 
 exit_cleanup:
     // Cleanup jpeg state.
-    HAL_JPEG_Abort(&JPEG_state.jpeg_descr);
+    jpeg_abort();
     HAL_JPEG_UnRegisterDataReadyCallback(&JPEG_state.jpeg_descr);
     HAL_JPEG_UnRegisterGetDataCallback(&JPEG_state.jpeg_descr);
 
@@ -587,15 +673,22 @@ exit_cleanup:
     return jpeg_overflow ? -1 : 0;
 }
 
-static void jpeg_decompress_data_ready_abort(JPEG_HandleTypeDef *hjpeg, uint8_t *pDataOut, uint32_t OutDataLength) {
-    HAL_JPEG_Abort(hjpeg);
+static void jpeg_decompress_data_ready_pause(JPEG_HandleTypeDef *hjpeg, uint8_t *pDataOut, uint32_t OutDataLength) {
+    HAL_JPEG_Pause(hjpeg, JPEG_PAUSE_RESUME_OUTPUT);
+    JPEG_state.output_paused = true;
+}
+
+// Ends the header pass's input. Without it, the HAL feeds the same buffer again, forever and
+// from the IRQ, to a stream that ends before its first output.
+static void jpeg_decompress_get_data_end(JPEG_HandleTypeDef *hjpeg, uint32_t NbDecodedData) {
+    HAL_JPEG_ConfigInputBuffer(hjpeg, hjpeg->pJpegInBuffPtr, 0);
 }
 
 static void jpeg_decompress_get_data(JPEG_HandleTypeDef *hjpeg, uint32_t NbDecodedData) {
     JPEG_state.jpeg_descr.pJpegInBuffPtr += NbDecodedData;
     JPEG_state.in_data_len -= NbDecodedData;
     HAL_JPEG_ConfigInputBuffer(&JPEG_state.jpeg_descr, JPEG_state.jpeg_descr.pJpegInBuffPtr,
-                               IM_MIN(JPEG_state.in_data_len, JPEG_MAX_MDMA_BLOCK_SIZE));
+                               IM_MIN(JPEG_state.in_data_len, OMV_JPEG_DMA_MAX_BLOCK_SIZE));
 }
 
 static void jpeg_decompress_data_ready(JPEG_HandleTypeDef *hjpeg, uint8_t *pDataOut, uint32_t OutDataLength) {
@@ -604,7 +697,9 @@ static void jpeg_decompress_data_ready(JPEG_HandleTypeDef *hjpeg, uint8_t *pData
 
     int remaining = JPEG_state.out_data_len_max - JPEG_state.out_data_len;
 
-    if (!remaining) {
+    // The codec may output more data than the image needs (it sometimes decodes an extra block
+    // for tiny scans), which is dropped.
+    if (remaining <= 0) {
         HAL_JPEG_Pause(hjpeg, JPEG_PAUSE_RESUME_OUTPUT);
         JPEG_state.out_data_len = 0;
         JPEG_state.output_paused = true;
@@ -621,6 +716,8 @@ void jpeg_decompress(image_t *dst, image_t *src) {
         mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("Non-Baseline JPEGs are not supported."));
     }
 
+    jpeg_check_busy();
+
     // Ensure src data is cache algined for MDMA and a multiple of fifo input size in bytes.
     JPEG_state.in_data_len = src->size;
     uint32_t diff = JPEG_state.in_data_len % JPEG_INPUT_FIFO_BYTES;
@@ -629,9 +726,13 @@ void jpeg_decompress(image_t *dst, image_t *src) {
         JPEG_state.in_data_len += JPEG_INPUT_FIFO_BYTES - diff;
     }
 
+    // jpeg_decompress_get_data() advances pJpegInBuffPtr, so keep the copy's start to free it.
+    uint8_t *in_copy = NULL;
+
     if (((uint32_t) src->data) % __SCB_DCACHE_LINE_SIZE) {
         // Copy to cache aligned buffer.
-        JPEG_state.jpeg_descr.pJpegInBuffPtr = uma_malloc(JPEG_state.in_data_len, UMA_CACHE);
+        in_copy = uma_malloc(JPEG_state.in_data_len, UMA_CACHE);
+        JPEG_state.jpeg_descr.pJpegInBuffPtr = in_copy;
         memcpy(JPEG_state.jpeg_descr.pJpegInBuffPtr, src->data, src->size);
     } else {
         JPEG_state.jpeg_descr.pJpegInBuffPtr = src->data;
@@ -641,16 +742,44 @@ void jpeg_decompress(image_t *dst, image_t *src) {
     // of data as the JPEG bytestream will have already been closed via 0xFF, 0xD9.
 
     // Set handles for header decoding.
-    HAL_JPEG_RegisterDataReadyCallback(&JPEG_state.jpeg_descr, jpeg_decompress_data_ready_abort);
+    HAL_JPEG_RegisterGetDataCallback(&JPEG_state.jpeg_descr, jpeg_decompress_get_data_end);
+    HAL_JPEG_RegisterDataReadyCallback(&JPEG_state.jpeg_descr, jpeg_decompress_data_ready_pause);
+    JPEG_state.output_paused = false;
 
     // Decode the JPEG Header...
     uint8_t temp[JPEG_OUTPUT_CHUNK_SIZE];
-    HAL_JPEG_Decode(&JPEG_state.jpeg_descr, JPEG_state.jpeg_descr.pJpegInBuffPtr, JPEG_state.in_data_len,
-                    temp, JPEG_OUTPUT_CHUNK_SIZE, JPEG_CODEC_TIMEOUT);
+    HAL_JPEG_Decode_IT(&JPEG_state.jpeg_descr, JPEG_state.jpeg_descr.pJpegInBuffPtr, JPEG_state.in_data_len,
+                       temp, JPEG_OUTPUT_CHUNK_SIZE);
+
+    // Wait for the header to be parsed (the output pauses once the first output is ready).
+    // Don't handle events here, an exception would leave the codec writing to temp.
+    bool header_timeout = false;
+    for (mp_uint_t tick_start = mp_hal_ticks_ms();
+         (!JPEG_state.output_paused) && (HAL_JPEG_GetState(&JPEG_state.jpeg_descr) != HAL_JPEG_STATE_READY); ) {
+        mp_uint_t elapsed = mp_hal_ticks_ms() - tick_start;
+        if (elapsed > JPEG_CODEC_TIMEOUT) {
+            header_timeout = true;
+            break;
+        }
+    }
+
+    // Abort here, not in the IRQ, as the abort waits on the tick for the codec to stop.
+    jpeg_abort();
+
+    // The stream ended before its first output, so the decode can't finish either.
+    if (header_timeout) {
+        uma_free(in_copy);
+        mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("Corrupt JPEG!"));
+    }
 
     if ((src->w != JPEG_state.jpeg_descr.Conf.ImageWidth) || (src->h != JPEG_state.jpeg_descr.Conf.ImageHeight)) {
+        uma_free(in_copy);
         mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("JPEG Geometry does not match Image Object Geometry!"));
     }
+
+    // The HAL refreshes its copy of the configuration from the codec when it handles the header
+    // parsed flag, which reads back as zeros if the codec has already finished (small images).
+    JPEG_ConfTypeDef conf = JPEG_state.jpeg_descr.Conf;
 
     // Set handles for full decoding.
     HAL_JPEG_RegisterGetDataCallback(&JPEG_state.jpeg_descr, jpeg_decompress_get_data);
@@ -661,8 +790,8 @@ void jpeg_decompress(image_t *dst, image_t *src) {
     int mcu_size = JPEG_444_GS_MCU_SIZE;
     DMA2D_HandleTypeDef DMA2D_Handle = {};
 
-    if (JPEG_state.jpeg_descr.Conf.ColorSpace == JPEG_YCBCR_COLORSPACE) {
-        switch (JPEG_state.jpeg_descr.Conf.ChromaSubsampling) {
+    if (conf.ColorSpace == JPEG_YCBCR_COLORSPACE) {
+        switch (conf.ChromaSubsampling) {
             case JPEG_444_SUBSAMPLING: {
                 mcu_w = JPEG_MCU_W;
                 mcu_h = JPEG_MCU_H;
@@ -716,77 +845,91 @@ void jpeg_decompress(image_t *dst, image_t *src) {
             // Ensure any cached writes are dropped.
             SCB_InvalidateDCache_by_Addr((uint32_t *) dst->data, image_size(dst));
         }
-    } else if (JPEG_state.jpeg_descr.Conf.ColorSpace == JPEG_CMYK_COLORSPACE) {
-        if (((uint32_t) src->data) % __SCB_DCACHE_LINE_SIZE) {
-            uma_free(JPEG_state.jpeg_descr.pJpegInBuffPtr);
-        }
+    } else if (conf.ColorSpace == JPEG_CMYK_COLORSPACE) {
+        uma_free(in_copy);
         mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("Unsupported JPEG!"));
     }
 
     uint32_t dst_w_mcus = (src->w + mcu_w - 1) / mcu_w;
     uint32_t dst_w_mcus_bytes = dst_w_mcus * mcu_size;
-    uint32_t dst_w_mcus_bytes_2 = dst_w_mcus_bytes * 2;
+    uint32_t dst_w_mcus_bytes_2 = dst_w_mcus_bytes * 2 * OMV_JPEG_DMA_ROWS;
+    // The output DMA moves OMV_JPEG_DMA_ROWS MCU rows at once (fewer at the end of the image).
+#define JPEG_XFER_LEN(y) (dst_w_mcus_bytes * \
+                          IM_MIN((uint32_t) OMV_JPEG_DMA_ROWS, (uint32_t) ((src->h - (y) + mcu_h - 1) / mcu_h)))
 
-    JPEG_state.out_data_len_max = dst_w_mcus_bytes;
+    JPEG_state.out_data_len_max = JPEG_XFER_LEN(0);
     JPEG_state.out_data_len = 0;
     JPEG_state.output_paused = false;
 
     uint8_t *mcu_row_buffer = uma_malloc(dst_w_mcus_bytes_2, UMA_FAST | UMA_CACHE);
 
-    #if defined(OMV_MDMA_CHANNEL_JPEG_IN)
+    #if OMV_JPEG_DMA_ENABLE
     // Flush input.
     SCB_CleanDCache_by_Addr((uint32_t *) JPEG_state.jpeg_descr.pJpegInBuffPtr, JPEG_state.in_data_len);
     // Invalidate the MCU row for DMA.
-    SCB_InvalidateDCache_by_Addr((uint32_t *) mcu_row_buffer, dst_w_mcus_bytes);
+    SCB_InvalidateDCache_by_Addr((uint32_t *) mcu_row_buffer, JPEG_XFER_LEN(0));
     // Start the DMA process on the image.
     HAL_JPEG_Decode_DMA(&JPEG_state.jpeg_descr,
-                        JPEG_state.jpeg_descr.pJpegInBuffPtr, IM_MIN(JPEG_state.in_data_len, JPEG_MAX_MDMA_BLOCK_SIZE),
-                        mcu_row_buffer, IM_MIN(dst_w_mcus_bytes, JPEG_MAX_MDMA_BLOCK_SIZE));
+                        JPEG_state.jpeg_descr.pJpegInBuffPtr, IM_MIN(JPEG_state.in_data_len, OMV_JPEG_DMA_MAX_BLOCK_SIZE),
+                        mcu_row_buffer, IM_MIN(JPEG_XFER_LEN(0), OMV_JPEG_DMA_MAX_BLOCK_SIZE));
     #else
     HAL_JPEG_Decode_IT(&JPEG_state.jpeg_descr,
-                       JPEG_state.jpeg_descr.pJpegInBuffPtr, IM_MIN(JPEG_state.in_data_len, JPEG_MAX_MDMA_BLOCK_SIZE),
-                       mcu_row_buffer, IM_MIN(dst_w_mcus_bytes, JPEG_MAX_MDMA_BLOCK_SIZE));
+                       JPEG_state.jpeg_descr.pJpegInBuffPtr, IM_MIN(JPEG_state.in_data_len, OMV_JPEG_DMA_MAX_BLOCK_SIZE),
+                       mcu_row_buffer, IM_MIN(JPEG_XFER_LEN(0), OMV_JPEG_DMA_MAX_BLOCK_SIZE));
     #endif
 
     for (int y_offset = 0; y_offset < src->h; y_offset += mcu_h) {
         int h = y_offset / mcu_h;
-        uint8_t *this_mcu_row_buffer_ptr = mcu_row_buffer + (dst_w_mcus_bytes * (h % 2));
-        uint8_t *next_mcu_row_buffer_ptr = mcu_row_buffer + (dst_w_mcus_bytes * ((h + 1) % 2));
+        jpeg_poll_events();
+        uint8_t *this_mcu_row_buffer_ptr = mcu_row_buffer + (dst_w_mcus_bytes * (h % (OMV_JPEG_DMA_ROWS * 2)));
+        uint8_t *next_mcu_row_buffer_ptr = mcu_row_buffer +
+                                           (dst_w_mcus_bytes * ((h + OMV_JPEG_DMA_ROWS) % (OMV_JPEG_DMA_ROWS * 2)));
         int dy = IM_MIN(mcu_h, src->h - y_offset);
+        // Only the first row of a transfer waits for it and starts the next one.
+        bool xfer = !(h % OMV_JPEG_DMA_ROWS);
+        int next_y_offset = y_offset + (mcu_h * OMV_JPEG_DMA_ROWS);
 
-        #if defined(OMV_MDMA_CHANNEL_JPEG_IN)
-        if ((y_offset + mcu_h) < src->h) {
+        #if OMV_JPEG_DMA_ENABLE
+        if (xfer && (next_y_offset < src->h)) {
             // not last row
-            // Invalidate the MCU row for DMA.
-            SCB_InvalidateDCache_by_Addr((uint32_t *) next_mcu_row_buffer_ptr, dst_w_mcus_bytes);
+            // Invalidate the MCU rows for DMA.
+            SCB_InvalidateDCache_by_Addr((uint32_t *) next_mcu_row_buffer_ptr, JPEG_XFER_LEN(next_y_offset));
         }
         #endif
 
         // Wait for the MCUs to be processed.
-        for (mp_uint_t tick_start = mp_hal_ticks_ms(); !JPEG_state.output_paused; ) {
+        for (mp_uint_t tick_start = mp_hal_ticks_ms(); xfer && !JPEG_state.output_paused; ) {
+            #if defined(OMV_HPDMA_CHANNEL_JPEG_IN)
+            if (OMV_JPEG_DMA_ENABLE) {
+                jpeg_dma_finish_lost_abort();
+            }
+            #endif
             mp_uint_t elapsed = mp_hal_ticks_ms() - tick_start;
             if (elapsed > JPEG_CODEC_TIMEOUT) {
                 goto exit_cleanup;
             }
-            mp_event_wait_ms(JPEG_CODEC_TIMEOUT - elapsed);
+            jpeg_poll_events();
         }
 
-        if ((y_offset + mcu_h) < src->h) {
+        if (xfer && (next_y_offset < src->h)) {
             // not last row
             // Reset the lock.
             JPEG_state.output_paused = false;
-            // Restart the DMA process on the next row of MCUs.
-            HAL_JPEG_ConfigOutputBuffer(&JPEG_state.jpeg_descr,
-                                        next_mcu_row_buffer_ptr, IM_MIN(dst_w_mcus_bytes, JPEG_MAX_MDMA_BLOCK_SIZE));
+            JPEG_state.out_data_len_max = JPEG_XFER_LEN(next_y_offset);
+            // Restart the DMA process on the next rows of MCUs.
+            HAL_JPEG_ConfigOutputBuffer(&JPEG_state.jpeg_descr, next_mcu_row_buffer_ptr,
+                                        IM_MIN(JPEG_XFER_LEN(next_y_offset), OMV_JPEG_DMA_MAX_BLOCK_SIZE));
             HAL_JPEG_Resume(&JPEG_state.jpeg_descr, JPEG_PAUSE_RESUME_OUTPUT);
         }
 
-        #if defined(OMV_MDMA_CHANNEL_JPEG_IN)
-        // Ensure any cached reads are dropped.
-        SCB_InvalidateDCache_by_Addr((uint32_t *) this_mcu_row_buffer_ptr, dst_w_mcus_bytes);
+        #if OMV_JPEG_DMA_ENABLE
+        if (xfer) {
+            // Drop cached reads, but keep any data the CPU polled from the codec at the end.
+            SCB_CleanInvalidateDCache_by_Addr((uint32_t *) this_mcu_row_buffer_ptr, JPEG_XFER_LEN(y_offset));
+        }
         #endif
 
-        if (JPEG_state.jpeg_descr.Conf.ColorSpace == JPEG_GRAYSCALE_COLORSPACE) {
+        if (conf.ColorSpace == JPEG_GRAYSCALE_COLORSPACE) {
             for (int x_offset = 0; x_offset < src->w; x_offset += JPEG_MCU_W) {
                 uint8_t *Y0 = this_mcu_row_buffer_ptr + (x_offset * JPEG_MCU_H);
                 int dx = IM_MIN(JPEG_MCU_W, src->w - x_offset);
@@ -855,7 +998,7 @@ void jpeg_decompress(image_t *dst, image_t *src) {
                     }
                 }
             }
-        } else if (JPEG_state.jpeg_descr.Conf.ColorSpace == JPEG_YCBCR_COLORSPACE) {
+        } else if (conf.ColorSpace == JPEG_YCBCR_COLORSPACE) {
             switch (dst->pixfmt) {
                 case PIXFORMAT_BINARY: {
                     for (int x_offset = 0; x_offset < src->w; x_offset += mcu_w) {
@@ -917,7 +1060,7 @@ void jpeg_decompress(image_t *dst, image_t *src) {
                                         if (dx & 1) {
                                             rp[2] = Y0[2];
                                         }
-                                    } else {
+                                    } else if (dx >= 1) {
                                         *rp = *Y0;
                                     }
 
@@ -929,7 +1072,7 @@ void jpeg_decompress(image_t *dst, image_t *src) {
                     break;
                 }
                 case PIXFORMAT_RGB565: {
-                    #if !defined(OMV_MDMA_CHANNEL_JPEG_IN)
+                    #if !OMV_JPEG_DMA_ENABLE
                     // Ensure any cached writes are written.
                     SCB_CleanDCache_by_Addr((uint32_t *) this_mcu_row_buffer_ptr, dst_w_mcus_bytes);
                     #endif
@@ -955,37 +1098,25 @@ void jpeg_decompress(image_t *dst, image_t *src) {
                 }
             }
         }
-
-        if ((y_offset + mcu_h) >= src->h) {
-            // last row
-            for (mp_uint_t tick_start = mp_hal_ticks_ms();
-                 HAL_JPEG_GetState(&JPEG_state.jpeg_descr) == HAL_JPEG_STATE_BUSY_DECODING; ) {
-                mp_uint_t elapsed = mp_hal_ticks_ms() - tick_start;
-                if (elapsed > JPEG_CODEC_TIMEOUT) {
-                    goto exit_cleanup;
-                }
-                mp_event_wait_ms(JPEG_CODEC_TIMEOUT - elapsed);
-            }
-        }
     }
 
 exit_cleanup:
 
     // Cleanup jpeg state.
-    HAL_JPEG_Abort(&JPEG_state.jpeg_descr);
+    jpeg_abort();
     HAL_JPEG_UnRegisterDataReadyCallback(&JPEG_state.jpeg_descr);
     HAL_JPEG_UnRegisterGetDataCallback(&JPEG_state.jpeg_descr);
 
     uma_free(mcu_row_buffer); // after DMA is aborted
 
-    if ((JPEG_state.jpeg_descr.Conf.ColorSpace == JPEG_YCBCR_COLORSPACE) && dst->is_color) {
+    if ((conf.ColorSpace == JPEG_YCBCR_COLORSPACE) && dst->is_color) {
         HAL_DMA2D_DeInit(&DMA2D_Handle);
     }
 
-    if (((uint32_t) src->data) % __SCB_DCACHE_LINE_SIZE) {
-        uma_free(JPEG_state.jpeg_descr.pJpegInBuffPtr); // after DMA is aborted
-    }
+    uma_free(in_copy); // after DMA is aborted
 }
+
+#undef JPEG_XFER_LEN
 
 void imlib_hardware_jpeg_init() {
     JPEG_state.jpeg_descr.Instance = JPEG;
@@ -994,52 +1125,75 @@ void imlib_hardware_jpeg_init() {
     HAL_NVIC_EnableIRQ(JPEG_IRQn);
 
     #if defined(OMV_MDMA_CHANNEL_JPEG_IN)
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Instance = MDMA_CHAN_TO_INSTANCE(OMV_MDMA_CHANNEL_JPEG_IN);
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Init.Request = MDMA_REQUEST_JPEG_INFIFO_TH;
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Init.TransferTriggerMode = MDMA_BUFFER_TRANSFER;
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Init.Priority = MDMA_PRIORITY_LOW;
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Init.Endianness = MDMA_LITTLE_ENDIANNESS_PRESERVE;
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Init.SourceInc = MDMA_SRC_INC_DOUBLEWORD;
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Init.DestinationInc = MDMA_DEST_INC_DISABLE;
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Init.SourceDataSize = MDMA_SRC_DATASIZE_DOUBLEWORD;
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Init.DestDataSize = MDMA_DEST_DATASIZE_WORD;
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Init.DataAlignment = MDMA_DATAALIGN_PACKENABLE;
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Init.BufferTransferLength = JPEG_INPUT_FIFO_BYTES;
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Init.SourceBurst = MDMA_SOURCE_BURST_4BEATS;
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Init.DestBurst = MDMA_DEST_BURST_8BEATS;
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Init.SourceBlockAddressOffset = 0;
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Init.DestBlockAddressOffset = 0;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Instance = MDMA_CHAN_TO_INSTANCE(OMV_MDMA_CHANNEL_JPEG_IN);
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Init.Request = MDMA_REQUEST_JPEG_INFIFO_TH;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Init.TransferTriggerMode = MDMA_BUFFER_TRANSFER;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Init.Priority = MDMA_PRIORITY_LOW;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Init.Endianness = MDMA_LITTLE_ENDIANNESS_PRESERVE;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Init.SourceInc = MDMA_SRC_INC_DOUBLEWORD;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Init.DestinationInc = MDMA_DEST_INC_DISABLE;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Init.SourceDataSize = MDMA_SRC_DATASIZE_DOUBLEWORD;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Init.DestDataSize = MDMA_DEST_DATASIZE_WORD;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Init.DataAlignment = MDMA_DATAALIGN_PACKENABLE;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Init.BufferTransferLength = JPEG_INPUT_FIFO_BYTES;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Init.SourceBurst = MDMA_SOURCE_BURST_4BEATS;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Init.DestBurst = MDMA_DEST_BURST_8BEATS;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Init.SourceBlockAddressOffset = 0;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Init.DestBlockAddressOffset = 0;
 
-    HAL_MDMA_Init(&JPEG_state.mdma_descr[JPEG_MDMA_IN]);
-    __HAL_LINKDMA(&JPEG_state.jpeg_descr, hdmain, JPEG_state.mdma_descr[JPEG_MDMA_IN]);
+    HAL_MDMA_Init(&JPEG_state.dma_descr[JPEG_DMA_DESCR_IN]);
+    __HAL_LINKDMA(&JPEG_state.jpeg_descr, hdmain, JPEG_state.dma_descr[JPEG_DMA_DESCR_IN]);
 
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Instance = MDMA_CHAN_TO_INSTANCE(OMV_MDMA_CHANNEL_JPEG_OUT);
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Init.Request = MDMA_REQUEST_JPEG_OUTFIFO_TH;
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Init.TransferTriggerMode = MDMA_BUFFER_TRANSFER;
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Init.Priority = MDMA_PRIORITY_LOW;
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Init.Endianness = MDMA_LITTLE_ENDIANNESS_PRESERVE;
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Init.SourceInc = MDMA_SRC_INC_DISABLE;
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Init.DestinationInc = MDMA_DEST_INC_DOUBLEWORD;
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Init.SourceDataSize = MDMA_SRC_DATASIZE_WORD;
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Init.DestDataSize = MDMA_DEST_DATASIZE_DOUBLEWORD;
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Init.DataAlignment = MDMA_DATAALIGN_PACKENABLE;
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Init.BufferTransferLength = JPEG_OUTPUT_FIFO_BYTES;
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Init.SourceBurst = MDMA_SOURCE_BURST_8BEATS;
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Init.DestBurst = MDMA_DEST_BURST_4BEATS;
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Init.SourceBlockAddressOffset = 0;
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Init.DestBlockAddressOffset = 0;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Instance = MDMA_CHAN_TO_INSTANCE(OMV_MDMA_CHANNEL_JPEG_OUT);
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Init.Request = MDMA_REQUEST_JPEG_OUTFIFO_TH;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Init.TransferTriggerMode = MDMA_BUFFER_TRANSFER;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Init.Priority = MDMA_PRIORITY_LOW;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Init.Endianness = MDMA_LITTLE_ENDIANNESS_PRESERVE;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Init.SourceInc = MDMA_SRC_INC_DISABLE;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Init.DestinationInc = MDMA_DEST_INC_DOUBLEWORD;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Init.SourceDataSize = MDMA_SRC_DATASIZE_WORD;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Init.DestDataSize = MDMA_DEST_DATASIZE_DOUBLEWORD;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Init.DataAlignment = MDMA_DATAALIGN_PACKENABLE;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Init.BufferTransferLength = JPEG_OUTPUT_FIFO_BYTES;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Init.SourceBurst = MDMA_SOURCE_BURST_8BEATS;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Init.DestBurst = MDMA_DEST_BURST_4BEATS;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Init.SourceBlockAddressOffset = 0;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Init.DestBlockAddressOffset = 0;
 
-    HAL_MDMA_Init(&JPEG_state.mdma_descr[JPEG_MDMA_OUT]);
-    __HAL_LINKDMA(&JPEG_state.jpeg_descr, hdmaout, JPEG_state.mdma_descr[JPEG_MDMA_OUT]);
+    HAL_MDMA_Init(&JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT]);
+    __HAL_LINKDMA(&JPEG_state.jpeg_descr, hdmaout, JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT]);
+    #elif defined(OMV_HPDMA_CHANNEL_JPEG_IN)
+    // The JPEG request lines are the same on HPDMA1 and GPDMA1.
+    // Memory is on port 0 and the codec is on port 1.
+    stm_dma_init(&JPEG_state.dma_descr[JPEG_DMA_DESCR_IN], OMV_HPDMA_CHANNEL_JPEG_IN, HPDMA1_REQUEST_JPEG_RX,
+                 DMA_MEMORY_TO_PERIPH, 4, 4, DMA_SRC_ALLOCATED_PORT0 | DMA_DEST_ALLOCATED_PORT1,
+                 &stm_dma_jpeg_init, false);
+    __HAL_LINKDMA(&JPEG_state.jpeg_descr, hdmain, JPEG_state.dma_descr[JPEG_DMA_DESCR_IN]);
+    stm_dma_set_irq_descr(OMV_HPDMA_CHANNEL_JPEG_IN, &JPEG_state.dma_descr[JPEG_DMA_DESCR_IN]);
+    NVIC_SetPriority(stm_dma_channel_to_irqn(OMV_HPDMA_CHANNEL_JPEG_IN), IRQ_PRI_DMA);
+    HAL_NVIC_EnableIRQ(stm_dma_channel_to_irqn(OMV_HPDMA_CHANNEL_JPEG_IN));
+
+    stm_dma_init(&JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT], OMV_HPDMA_CHANNEL_JPEG_OUT, HPDMA1_REQUEST_JPEG_TX,
+                 DMA_PERIPH_TO_MEMORY, 4, 4, DMA_SRC_ALLOCATED_PORT1 | DMA_DEST_ALLOCATED_PORT0,
+                 &stm_dma_jpeg_init, false);
+    __HAL_LINKDMA(&JPEG_state.jpeg_descr, hdmaout, JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT]);
+    stm_dma_set_irq_descr(OMV_HPDMA_CHANNEL_JPEG_OUT, &JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT]);
+    NVIC_SetPriority(stm_dma_channel_to_irqn(OMV_HPDMA_CHANNEL_JPEG_OUT), IRQ_PRI_DMA);
+    HAL_NVIC_EnableIRQ(stm_dma_channel_to_irqn(OMV_HPDMA_CHANNEL_JPEG_OUT));
     #endif
 }
 
 void imlib_hardware_jpeg_deinit() {
     memset(&JPEG_state.jpeg_descr.Conf, 0, sizeof(JPEG_ConfTypeDef));
-    HAL_JPEG_Abort(&JPEG_state.jpeg_descr);
+    jpeg_abort();
     #if defined(OMV_MDMA_CHANNEL_JPEG_IN)
-    HAL_MDMA_DeInit(&JPEG_state.mdma_descr[JPEG_MDMA_OUT]);
-    HAL_MDMA_DeInit(&JPEG_state.mdma_descr[JPEG_MDMA_IN]);
+    HAL_MDMA_DeInit(&JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT]);
+    HAL_MDMA_DeInit(&JPEG_state.dma_descr[JPEG_DMA_DESCR_IN]);
+    #elif defined(OMV_HPDMA_CHANNEL_JPEG_IN)
+    HAL_NVIC_DisableIRQ(stm_dma_channel_to_irqn(OMV_HPDMA_CHANNEL_JPEG_OUT));
+    HAL_NVIC_DisableIRQ(stm_dma_channel_to_irqn(OMV_HPDMA_CHANNEL_JPEG_IN));
+    HAL_DMA_DeInit(&JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT]);
+    HAL_DMA_DeInit(&JPEG_state.dma_descr[JPEG_DMA_DESCR_IN]);
     #endif
     HAL_NVIC_DisableIRQ(JPEG_IRQn);
     HAL_JPEG_DeInit(&JPEG_state.jpeg_descr);
