@@ -44,8 +44,12 @@
 #define JPEG_MAX_MDMA_BLOCK_SIZE    (65536UL) // Maximum bytes MDMA can transfer at once.
 #define JPEG_INPUT_FIFO_BYTES       (32)
 #define JPEG_OUTPUT_FIFO_BYTES      (32)
-#define JPEG_MDMA_IN                (0)
-#define JPEG_MDMA_OUT               (1)
+
+typedef enum {
+    JPEG_DMA_DESCR_IN,      // memory -> codec input FIFO
+    JPEG_DMA_DESCR_OUT,     // codec output FIFO -> memory
+    JPEG_DMA_DESCR_COUNT
+} jpeg_dma_descr_t;
 
 typedef struct jpeg_state {
     volatile uint32_t in_data_len;
@@ -56,7 +60,7 @@ typedef struct jpeg_state {
     bool polling;
     JPEG_HandleTypeDef jpeg_descr;
     #if defined(OMV_MDMA_CHANNEL_JPEG_IN)
-    MDMA_HandleTypeDef mdma_descr[2];
+    MDMA_HandleTypeDef dma_descr[JPEG_DMA_DESCR_COUNT];
     #endif
 } jpeg_state_t;
 
@@ -266,10 +270,10 @@ void JPEG_IRQHandler() {
 #if defined(OMV_MDMA_CHANNEL_JPEG_IN)
 void jpeg_mdma_irq_handler(void) {
     if (MDMA->GISR0 & (1 << OMV_MDMA_CHANNEL_JPEG_IN)) {
-        HAL_MDMA_IRQHandler(&JPEG_state.mdma_descr[JPEG_MDMA_IN]);
+        HAL_MDMA_IRQHandler(&JPEG_state.dma_descr[JPEG_DMA_DESCR_IN]);
     }
     if (MDMA->GISR0 & (1 << OMV_MDMA_CHANNEL_JPEG_OUT)) {
-        HAL_MDMA_IRQHandler(&JPEG_state.mdma_descr[JPEG_MDMA_OUT]);
+        HAL_MDMA_IRQHandler(&JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT]);
     }
 }
 #endif
@@ -1007,43 +1011,43 @@ void imlib_hardware_jpeg_init() {
     HAL_NVIC_EnableIRQ(JPEG_IRQn);
 
     #if defined(OMV_MDMA_CHANNEL_JPEG_IN)
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Instance = MDMA_CHAN_TO_INSTANCE(OMV_MDMA_CHANNEL_JPEG_IN);
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Init.Request = MDMA_REQUEST_JPEG_INFIFO_TH;
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Init.TransferTriggerMode = MDMA_BUFFER_TRANSFER;
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Init.Priority = MDMA_PRIORITY_LOW;
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Init.Endianness = MDMA_LITTLE_ENDIANNESS_PRESERVE;
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Init.SourceInc = MDMA_SRC_INC_DOUBLEWORD;
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Init.DestinationInc = MDMA_DEST_INC_DISABLE;
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Init.SourceDataSize = MDMA_SRC_DATASIZE_DOUBLEWORD;
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Init.DestDataSize = MDMA_DEST_DATASIZE_WORD;
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Init.DataAlignment = MDMA_DATAALIGN_PACKENABLE;
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Init.BufferTransferLength = JPEG_INPUT_FIFO_BYTES;
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Init.SourceBurst = MDMA_SOURCE_BURST_4BEATS;
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Init.DestBurst = MDMA_DEST_BURST_8BEATS;
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Init.SourceBlockAddressOffset = 0;
-    JPEG_state.mdma_descr[JPEG_MDMA_IN].Init.DestBlockAddressOffset = 0;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Instance = MDMA_CHAN_TO_INSTANCE(OMV_MDMA_CHANNEL_JPEG_IN);
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Init.Request = MDMA_REQUEST_JPEG_INFIFO_TH;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Init.TransferTriggerMode = MDMA_BUFFER_TRANSFER;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Init.Priority = MDMA_PRIORITY_LOW;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Init.Endianness = MDMA_LITTLE_ENDIANNESS_PRESERVE;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Init.SourceInc = MDMA_SRC_INC_DOUBLEWORD;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Init.DestinationInc = MDMA_DEST_INC_DISABLE;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Init.SourceDataSize = MDMA_SRC_DATASIZE_DOUBLEWORD;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Init.DestDataSize = MDMA_DEST_DATASIZE_WORD;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Init.DataAlignment = MDMA_DATAALIGN_PACKENABLE;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Init.BufferTransferLength = JPEG_INPUT_FIFO_BYTES;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Init.SourceBurst = MDMA_SOURCE_BURST_4BEATS;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Init.DestBurst = MDMA_DEST_BURST_8BEATS;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Init.SourceBlockAddressOffset = 0;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_IN].Init.DestBlockAddressOffset = 0;
 
-    HAL_MDMA_Init(&JPEG_state.mdma_descr[JPEG_MDMA_IN]);
-    __HAL_LINKDMA(&JPEG_state.jpeg_descr, hdmain, JPEG_state.mdma_descr[JPEG_MDMA_IN]);
+    HAL_MDMA_Init(&JPEG_state.dma_descr[JPEG_DMA_DESCR_IN]);
+    __HAL_LINKDMA(&JPEG_state.jpeg_descr, hdmain, JPEG_state.dma_descr[JPEG_DMA_DESCR_IN]);
 
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Instance = MDMA_CHAN_TO_INSTANCE(OMV_MDMA_CHANNEL_JPEG_OUT);
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Init.Request = MDMA_REQUEST_JPEG_OUTFIFO_TH;
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Init.TransferTriggerMode = MDMA_BUFFER_TRANSFER;
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Init.Priority = MDMA_PRIORITY_LOW;
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Init.Endianness = MDMA_LITTLE_ENDIANNESS_PRESERVE;
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Init.SourceInc = MDMA_SRC_INC_DISABLE;
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Init.DestinationInc = MDMA_DEST_INC_DOUBLEWORD;
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Init.SourceDataSize = MDMA_SRC_DATASIZE_WORD;
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Init.DestDataSize = MDMA_DEST_DATASIZE_DOUBLEWORD;
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Init.DataAlignment = MDMA_DATAALIGN_PACKENABLE;
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Init.BufferTransferLength = JPEG_OUTPUT_FIFO_BYTES;
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Init.SourceBurst = MDMA_SOURCE_BURST_8BEATS;
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Init.DestBurst = MDMA_DEST_BURST_4BEATS;
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Init.SourceBlockAddressOffset = 0;
-    JPEG_state.mdma_descr[JPEG_MDMA_OUT].Init.DestBlockAddressOffset = 0;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Instance = MDMA_CHAN_TO_INSTANCE(OMV_MDMA_CHANNEL_JPEG_OUT);
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Init.Request = MDMA_REQUEST_JPEG_OUTFIFO_TH;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Init.TransferTriggerMode = MDMA_BUFFER_TRANSFER;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Init.Priority = MDMA_PRIORITY_LOW;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Init.Endianness = MDMA_LITTLE_ENDIANNESS_PRESERVE;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Init.SourceInc = MDMA_SRC_INC_DISABLE;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Init.DestinationInc = MDMA_DEST_INC_DOUBLEWORD;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Init.SourceDataSize = MDMA_SRC_DATASIZE_WORD;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Init.DestDataSize = MDMA_DEST_DATASIZE_DOUBLEWORD;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Init.DataAlignment = MDMA_DATAALIGN_PACKENABLE;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Init.BufferTransferLength = JPEG_OUTPUT_FIFO_BYTES;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Init.SourceBurst = MDMA_SOURCE_BURST_8BEATS;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Init.DestBurst = MDMA_DEST_BURST_4BEATS;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Init.SourceBlockAddressOffset = 0;
+    JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT].Init.DestBlockAddressOffset = 0;
 
-    HAL_MDMA_Init(&JPEG_state.mdma_descr[JPEG_MDMA_OUT]);
-    __HAL_LINKDMA(&JPEG_state.jpeg_descr, hdmaout, JPEG_state.mdma_descr[JPEG_MDMA_OUT]);
+    HAL_MDMA_Init(&JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT]);
+    __HAL_LINKDMA(&JPEG_state.jpeg_descr, hdmaout, JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT]);
     #endif
 }
 
@@ -1051,8 +1055,8 @@ void imlib_hardware_jpeg_deinit() {
     memset(&JPEG_state.jpeg_descr.Conf, 0, sizeof(JPEG_ConfTypeDef));
     HAL_JPEG_Abort(&JPEG_state.jpeg_descr);
     #if defined(OMV_MDMA_CHANNEL_JPEG_IN)
-    HAL_MDMA_DeInit(&JPEG_state.mdma_descr[JPEG_MDMA_OUT]);
-    HAL_MDMA_DeInit(&JPEG_state.mdma_descr[JPEG_MDMA_IN]);
+    HAL_MDMA_DeInit(&JPEG_state.dma_descr[JPEG_DMA_DESCR_OUT]);
+    HAL_MDMA_DeInit(&JPEG_state.dma_descr[JPEG_DMA_DESCR_IN]);
     #endif
     HAL_NVIC_DisableIRQ(JPEG_IRQn);
     HAL_JPEG_DeInit(&JPEG_state.jpeg_descr);
