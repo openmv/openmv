@@ -3381,11 +3381,13 @@ static mp_obj_t py_blob_new(find_blobs_list_lnk_data_t *blob) {
     return mp_obj_new_attrtuple(blob_fields, MP_ARRAY_SIZE(blob_fields), items);
 }
 static bool py_image_find_blobs_threshold_cb(void *fun_obj, find_blobs_list_lnk_data_t *blob) {
-    return mp_obj_is_true(mp_call_function_1(fun_obj, py_blob_new(blob)));
+    mp_obj_t args[1] = { py_blob_new(blob) };
+    return py_helper_call_function_n_is_true(fun_obj, 1, args);
 }
 
 static bool py_image_find_blobs_merge_cb(void *fun_obj, find_blobs_list_lnk_data_t *blob0, find_blobs_list_lnk_data_t *blob1) {
-    return mp_obj_is_true(mp_call_function_2(fun_obj, py_blob_new(blob0), py_blob_new(blob1)));
+    mp_obj_t args[2] = { py_blob_new(blob0), py_blob_new(blob1) };
+    return py_helper_call_function_n_is_true(fun_obj, 2, args);
 }
 
 static mp_obj_t py_image_find_blobs(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {

@@ -55,4 +55,7 @@ void py_helper_update_framebuffer(image_t *img);
 framebuffer_t *py_helper_get_framebuffer(void);
 void py_helper_set_to_framebuffer(image_t *img);
 void py_helper_get_array_min_n(mp_obj_t obj, size_t min_n, mp_obj_t **items);
+// Calls a Python function from C code that holds UMA blocks without UMA_PERSIST,
+// and returns the truth value of its result.
+bool py_helper_call_function_n_is_true(mp_obj_t fun, size_t n_args, const mp_obj_t *args);
 #endif // __PY_HELPER__

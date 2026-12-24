@@ -37,10 +37,12 @@
 static int uma_num_pools;
 static uma_pool_t uma_pools[UMA_MAX_POOLS];
 static volatile int uma_collect_locked;
+volatile bool uma_collect_pending;
 
 
 void uma_init(void) {
     uma_num_pools = 0;
+    uma_collect_pending = false;
 
     #if defined(OMV_UMA_BLOCK0_MEMORY)
     typedef struct {
@@ -380,6 +382,17 @@ void uma_collect_lock(void) {
 
 void uma_collect_unlock(void) {
     uma_collect_locked--;
+}
+
+void uma_collect_vm(void) {
+    // C code below a scheduled callback or a locked call may still own the blocks,
+    // so defer the collect until the VM runs outside of them.
+    if ((MP_STATE_VM(sched_state) < 0) || uma_collect_locked) {
+        uma_collect_pending = true;
+        return;
+    }
+    uma_collect_pending = false;
+    uma_collect();
 }
 
 void uma_collect(void) {
