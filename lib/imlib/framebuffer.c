@@ -156,6 +156,22 @@ void framebuffer_flush(framebuffer_t *fb) {
     }
 }
 
+// Free the framebuffer memory and its buffers.
+static void framebuffer_free(framebuffer_t *fb) {
+    if (!fb->dynamic) {
+        return;
+    }
+
+    uma_free(fb->raw_base);
+    fb->raw_base = NULL;
+    fb->raw_size = 0;
+    fb->buf_count = 0;
+    fb->buf_size = 0;
+    fb->free_queue = NULL;
+    fb->used_queue = NULL;
+    fb->pixfmt = PIXFORMAT_INVALID;
+}
+
 int framebuffer_resize(framebuffer_t *fb, size_t count, size_t frame_size) {
     // Queue size given the requested buffer count.
     size_t queue_size = queue_calc_size(count);
@@ -170,10 +186,7 @@ int framebuffer_resize(framebuffer_t *fb, size_t count, size_t frame_size) {
         // If a buffer can't grow in place, a new block is allocated first before
         // the old one gets free'd, which could easily fail with big allocations.
         // Free the framebuffer first and use malloc to ensure this doesn't fail.
-        if (fb->raw_base) {
-            uma_free(fb->raw_base);
-            fb->raw_base = NULL;
-        }
+        framebuffer_free(fb);
 
         void *raw_base = uma_malign(min_size, FRAMEBUFFER_ALIGNMENT, UMA_PERSIST | UMA_MAYBE);
         if (raw_base == NULL) {
