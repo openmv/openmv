@@ -90,19 +90,7 @@
     },
     {
       "type": "tflite",
-      "path": "{TOP}/lib/models/yolo_lc_192.tflite",
-      "alignment": 16,
-      "optimize": "Performance"
-    },
-    {
-      "type": "tflite",
       "path": "{TOP}/lib/models/force_int_quant.tflite",
-      "alignment": 16,
-      "optimize": "Performance"
-    },
-    {
-      "type": "tflite",
-      "path": "{TOP}/lib/models/yolov8n_192.tflite",
       "alignment": 16,
       "optimize": "Performance"
     },
