@@ -2021,19 +2021,16 @@ static inline v2x_rows_t vld2_u8(const uint8_t *p) {
     rows.r1.u8 = r.val[1];
     return rows;
     #else
-    v128_t r0;
-    r0.u8[0] = p[0];
-    r0.u8[1] = p[2];
-    r0.u8[2] = p[4];
-    r0.u8[3] = p[6];
-    v128_t r1;
-    r1.u8[0] = p[1];
-    r1.u8[1] = p[3];
-    r1.u8[2] = p[5];
-    r1.u8[3] = p[7];
+    uint32_t a = *((const uint32_t *) p);
+    uint32_t b = *((const uint32_t *) (p + 4));
+    // Even and odd bytes into the low byte of each halfword.
+    uint32_t a_even = __UXTB16(a);
+    uint32_t b_even = __UXTB16(b);
+    uint32_t a_odd = __UXTB16_RORn(a, 8);
+    uint32_t b_odd = __UXTB16_RORn(b, 8);
     return (v2x_rows_t) {
-        .r0 = r0,
-        .r1 = r1
+        .r0.u32 = { __PKHBT(a_even | (a_even >> 8), b_even | (b_even >> 8), 16) },
+        .r1.u32 = { __PKHBT(a_odd | (a_odd >> 8), b_odd | (b_odd >> 8), 16) }
     };
     #endif
 }
@@ -2117,6 +2114,18 @@ static inline void vst2_u16_len(uint16_t *p, v2x_rows_t v0, uint32_t len) {
             p[i] = v0.r0.u16[i / 2];
         }
     }
+}
+
+static inline void vst2_u32(uint32_t *p, v2x_rows_t v0) {
+    #if (__ARM_ARCH >= 8)
+    uint32x4x2_t rows;
+    rows.val[0] = v0.r0.u32;
+    rows.val[1] = v0.r1.u32;
+    vst2q(p, rows);
+    #else
+    p[0] = v0.r0.u32[0];
+    p[1] = v0.r1.u32[0];
+    #endif
 }
 
 // n is in bytes, but, known to be a multiple of 1 with 1-byte alignment.
