@@ -122,4 +122,5 @@ Most of the code in the repository is licensed under the MIT license, with the f
 
 * Some image library code is licensed under the GPL. This includes AGAST, LSD, and ZBAR. GPL code can be completely disabled in a build by defining `OMV_NO_GPL` in the `imlib_config.h` files.
 * Third-party libraries and drivers in `lib` and `drivers` are licensed under various permissive licenses. Please consult the LICENSE file in each driver/library subdirectory for more details.
+* The machine learning models in `lib/models` are licensed individually, and one of them is restricted to ST microcontrollers. Please consult `lib/models/LICENSE.md` for more details.
 * Some drivers, modules, and libraries in OpenMV are proprietary and available for non-commercial use only. These proprietary components can be disabled during the build process. Official OpenMV hardware and licensed devices may use the proprietary code. For commercial licensing options, contact openmv@openmv.io.

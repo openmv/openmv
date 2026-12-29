@@ -134,41 +134,6 @@ def quantize(model, example, quantizer, calibration=None):
     return convert_pt2e(prepared, fold_quantize=True)
 
 
-def load_image(path, size):
-    # RGB image resized to size x size, scaled to [0, 1], NHWC.
-    from PIL import Image
-
-    img = Image.open(path).convert("RGB").resize((size, size), Image.BILINEAR)
-    return torch.tensor(list(img.get_flattened_data()), dtype=torch.float32).reshape(1, size, size, 3) / 255.0
-
-
-class Yolo(nn.Module):
-    # Ultralytics YOLOv8n, with the detection head producing TFLite-style
-    # (1, 84, anchors) outputs, as expected by ml.postprocessing.ultralytics.
-    def __init__(self):
-        super().__init__()
-        from ultralytics import YOLO
-
-        self.model = YOLO("yolov8n.pt").model.eval().fuse()
-        head = self.model.model[-1]
-        head.export = True
-        head.format = "tflite"
-
-    def forward(self, x):
-        y = self.model(x)
-        return y[0] if isinstance(y, (list, tuple)) else y
-
-
-def yolo_calibration(size):
-    import ultralytics
-
-    assets = os.path.join(os.path.dirname(ultralytics.__file__), "assets")
-    data = os.path.join(TOP_DIR, "scripts", "unittest", "data")
-    paths = [os.path.join(assets, "bus.jpg"), os.path.join(assets, "zidane.jpg")]
-    paths += [os.path.join(data, f) for f in ("faces.bmp", "hand.bmp", "graffiti.bmp")]
-    return [(load_image(p, size),) for p in paths]
-
-
 def export_cortex_m(model, example, cpu, calibration=None):
     from executorch.backends.cortex_m.edge_compile_config import cortex_m_edge_compile_config
     from executorch.backends.cortex_m.passes.cortex_m_pass_manager import CortexMPassManager
@@ -226,25 +191,10 @@ def main():
         ("torch_multi_io_u55", MultiIO, 8, export_ethos_u),
     ]
 
-    # YOLOv8n, calibrated on real images. The test input is person.bmp.
-    yolo_size = 192
-    yolo_calib = yolo_calibration(yolo_size)
-    yolo_input = load_image(os.path.join(TOP_DIR, "scripts", "unittest", "data", "person.bmp"), yolo_size)
-    exports += [
-        ("torch_yolov8n_m55", Yolo, yolo_size, lambda m, x: export_cortex_m(m, x, "m55", yolo_calib)),
-        ("torch_yolov8n_u55", Yolo, yolo_size, lambda m, x: export_ethos_u(m, x, yolo_calib)),
-    ]
-
     for name, cls, size, export_fn in exports:
         if args.only and name not in args.only:
             continue
-        if cls is Yolo:
-            model = NHWCInput(Yolo()).eval()
-            example = (yolo_input,)
-            # The detection head builds its anchors on the first call for an input
-            # size, which can't be exported, so run it once first.
-            model(*example)
-        elif cls is MultiIO:
+        if cls is MultiIO:
             # Takes its image input as NCHW.
             model = make_model(cls)
             example = (test_input(size, size).permute(0, 3, 1, 2).contiguous(),
@@ -274,10 +224,7 @@ def main():
             # The device reports channels-last outputs in NHWC order.
             out = out.permute(0, 2, 3, 1)
         out = out.flatten()
-        if cls is Yolo:
-            # Highest person (class 0) score, rows 4.. are the class scores.
-            print(f"  expected: person score={float(out.reshape(84, -1)[4].max()):.4f}")
-        elif out.numel() <= 16:
+        if out.numel() <= 16:
             print(f"  expected: {[round(v, 4) for v in out.tolist()]}")
         else:
             print(f"  expected: argmax={int(out.argmax())} max={float(out.max()):.4f} "

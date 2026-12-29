@@ -71,18 +71,6 @@
     },
     {
       "type": "tflite",
-      "path": "{TOP}/lib/models/yolo_lc_192.tflite",
-      "alignment": 32,
-      "optimize": "Performance"
-    },
-    {
-      "type": "tflite",
-      "path": "{TOP}/lib/models/yolov8n_192.tflite",
-      "alignment": 32,
-      "optimize": "Performance"
-    },
-    {
-      "type": "tflite",
       "path": "{TOP}/lib/models/blazeface_front_128.tflite",
       "alignment": 32,
       "optimize": "Performance"
@@ -129,16 +117,6 @@
     {
       "type": "data",
       "path": "{TOP}/lib/models/torch_layout_m55.pte",
-      "alignment": 32
-    },
-    {
-      "type": "data",
-      "path": "{TOP}/lib/models/torch_yolov8n_m55.pte",
-      "alignment": 32
-    },
-    {
-      "type": "data",
-      "path": "{TOP}/lib/models/torch_yolov8n_u55.pte",
       "alignment": 32
     },
     {

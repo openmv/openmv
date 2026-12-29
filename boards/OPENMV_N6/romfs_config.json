@@ -84,13 +84,25 @@
     },
     {
       "type": "tflite",
-      "path": "{TOP}/lib/models/yolo_lc_192.tflite",
+      "path": "{TOP}/lib/models/yolox_nano_p25_person_256.tflite",
       "alignment": 32,
       "profile": "default"
     },
     {
       "type": "tflite",
-      "path": "{TOP}/lib/models/yolov8n_192.tflite",
+      "path": "{TOP}/lib/models/yolox_nano_p50_person_256.tflite",
+      "alignment": 32,
+      "profile": "default"
+    },
+    {
+      "type": "tflite",
+      "path": "{TOP}/lib/models/yolox_nano_coco_256.tflite",
+      "alignment": 32,
+      "profile": "default"
+    },
+    {
+      "type": "tflite",
+      "path": "{TOP}/lib/models/yolo_lc_192.tflite",
       "alignment": 32,
       "profile": "default"
     },

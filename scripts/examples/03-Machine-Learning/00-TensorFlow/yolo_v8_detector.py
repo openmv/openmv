@@ -4,7 +4,8 @@
 #
 # TensorFlow Lite YOLO V8 Example
 #
-# This example runs a YOLO V8 person detection model.
+# This example runs a YOLO V8 object detection model. The firmware does not
+# include one, add your own model to the ROM FS and set its name below.
 #
 # NOTE: This exaxmple requires an OpenMV Cam with an NPU like the AE3 or N6 to run real-time.
 
@@ -20,7 +21,7 @@ csi0.pixformat(csi.RGB565)
 csi0.framesize(csi.VGA)
 
 # Load YOLO V8 model from ROM FS.
-model = ml.Model("/rom/yolov8n_192.tflite", postprocess=YoloV8(threshold=0.4))
+model = ml.Model("/rom/<model_file_name>", postprocess=YoloV8(threshold=0.4))
 print(model)
 
 # Visualization parameters.
