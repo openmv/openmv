@@ -123,7 +123,12 @@ else
 $(error Invalid MCU core specified))
 endif
 
-ifeq ($(MCU_CORE),M55_HP)
+ifeq ($(OMV_NPU_U85_ENABLE),1)
+CFLAGS += -DOMV_NPU_U85_ENABLE=1
+VELA_ARGS="--system-config RTSS_HG_SRAM_OSPI \
+           --accelerator-config ethos-u85-256 \
+           --memory-mode Shared_Sram"
+else ifeq ($(MCU_CORE),M55_HP)
 VELA_ARGS="--system-config RTSS_HP_SRAM_OSPI \
            --accelerator-config ethos-u55-256 \
            --memory-mode Shared_Sram"
@@ -166,6 +171,7 @@ include drivers/drivers.mk
 include lib/imlib/imlib.mk
 include lib/apriltag/apriltag.mk
 include lib/fusion.mk
+include lib/vc9000e/vc9000e.mk
 include lib/tflm/tflm.mk
 include lib/torch/torch.mk
 include ports/ports.mk
@@ -177,6 +183,11 @@ include common/micropy.mk
 ifeq ($(MICROPY_PY_ML_TFLM), 1)
 LIBS += $(TOP_DIR)/$(TENSORFLOW_DIR)/libtflm/lib/libtflm-$(CPU)-ethosu-release.a
 endif
+
+# Nothing from the ISP library is linked in unless the board enables the ISP
+# (OMV_CSI_ISP_ENABLE), since only alif_isp.c references it.
+CFLAGS += -I$(TOP_DIR)/$(HAL_DIR)/libs/isp/inc
+LIBS += $(TOP_DIR)/$(HAL_DIR)/libs/isp/libisp_gcc.a
 
 ###################################################
 all: $(ROMFS_IMAGE)

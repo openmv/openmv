@@ -17,6 +17,7 @@
 "examples/03-Machine-Learning/00-TensorFlow", ".+", "^(?!None).*$", ""
 "examples/03-Machine-Learning/01-ST-CubeAI", "(OPENMV2|OPENMV3|OPENMV4|OPENMV4P|OPENMVPT|ARDUINO_GIGA|ARDUINO_PORTENTA_H7|ARDUINO_NICLA_VISION)", "^(?!None).*$", ""
 "examples/03-Machine-Learning/02-Haar-Cascade", ".+", "^(?!None).*$", ""
+"examples/03-Machine-Learning/03-PyTorch", "OPENMV_AE4", ".+", ""
 "examples/04-Barcodes", ".+", "^(?!None).*$", ""
 "examples/05-Feature-Detection", ".+", "^(?!None).*$", ""
 "examples/06-April-Tags", ".+", "^(?!None).*$", ""

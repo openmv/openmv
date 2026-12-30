@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <stdbool.h>
 #include "py/obj.h"
+#include CMSIS_MCU_H
 #include "framebuffer.h"
 #include "board_config.h"
 #include "omv_protocol.h"
@@ -78,6 +79,21 @@ static mp_obj_t py_omv_debug_mode() {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(py_omv_debug_mode_obj, py_omv_debug_mode);
 
+#if defined(__DCACHE_PRESENT) && (__DCACHE_PRESENT == 1U)
+// Data cache maintenance by address, for buffers shared with DMA or hardware blocks.
+static mp_obj_t py_omv_cache_clean(mp_obj_t addr, mp_obj_t size) {
+    SCB_CleanDCache_by_Addr((void *) mp_obj_get_int_truncated(addr), mp_obj_get_int(size));
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(py_omv_cache_clean_obj, py_omv_cache_clean);
+
+static mp_obj_t py_omv_cache_invalidate(mp_obj_t addr, mp_obj_t size) {
+    SCB_InvalidateDCache_by_Addr((void *) mp_obj_get_int_truncated(addr), mp_obj_get_int(size));
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(py_omv_cache_invalidate_obj, py_omv_cache_invalidate);
+#endif
+
 static const mp_rom_map_elem_t globals_dict_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__),        MP_OBJ_NEW_QSTR(MP_QSTR_omv) },
     { MP_ROM_QSTR(MP_QSTR_version_major),   MP_ROM_INT(OMV_FIRMWARE_VERSION_MAJOR) },
@@ -87,7 +103,11 @@ static const mp_rom_map_elem_t globals_dict_table[] = {
     { MP_ROM_QSTR(MP_QSTR_arch),            MP_ROM_PTR(&py_omv_arch_obj) },
     { MP_ROM_QSTR(MP_QSTR_board_type),      MP_ROM_PTR(&py_omv_board_type_obj) },
     { MP_ROM_QSTR(MP_QSTR_board_id),        MP_ROM_PTR(&py_omv_board_id_obj) },
-    { MP_ROM_QSTR(MP_QSTR_debug_mode),      MP_ROM_PTR(&py_omv_debug_mode_obj) }
+    { MP_ROM_QSTR(MP_QSTR_debug_mode),      MP_ROM_PTR(&py_omv_debug_mode_obj) },
+    #if defined(__DCACHE_PRESENT) && (__DCACHE_PRESENT == 1U)
+    { MP_ROM_QSTR(MP_QSTR_cache_clean),     MP_ROM_PTR(&py_omv_cache_clean_obj) },
+    { MP_ROM_QSTR(MP_QSTR_cache_invalidate), MP_ROM_PTR(&py_omv_cache_invalidate_obj) },
+    #endif
 };
 
 static MP_DEFINE_CONST_DICT(globals_dict, globals_dict_table);

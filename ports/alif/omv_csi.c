@@ -35,15 +35,23 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <math.h>
 #include "py/mphal.h"
 #include "py/runtime.h"
 
 #include "alif_hal.h"
+#include "alif_isp.h"
 #include "cpi.h"
 #include "sys_ctrl_cpi.h"
+#include "sys_clocks.h"
 #include "sys_utils.h"
 
 #include "board_config.h"
+#if defined(OMV_CSI_MIPI_LANES)
+#include "csi.h"
+#include "sys_ctrl_csi.h"
+#include "DPHY_CSI2.h"
+#endif
 #include "omv_gpio.h"
 #include "omv_gpu.h"
 #include "omv_i2c.h"
@@ -73,6 +81,30 @@
 
 // Longest wait for a capture in progress to finish before the CPI is reset.
 #define OMV_CSI_ABORT_TIMEOUT_MS    (200)
+
+// The CPI pixel clock source selected by CLK_SEL.
+#if defined(SOC_FEAT_PIX_CLKSEL_PLL_HZ)
+#define CPI_PIX_CLKSEL_PLL_HZ       SOC_FEAT_PIX_CLKSEL_PLL_HZ
+#else
+#define CPI_PIX_CLKSEL_PLL_HZ       (480000000)
+#endif
+
+#if OMV_CSI_ISP_ENABLE && !defined(OMV_CSI_MIPI_LANES)
+#error "The ISP is only supported with MIPI CSI-2 sensors."
+#endif
+
+#if defined(OMV_CSI_MIPI_LANES)
+// VBAT power control bits for the MIPI RX D-PHY.
+#define VBAT_PWR_CTRL_RX_DPHY_PWR_MASK  (1U << 4)
+#define VBAT_PWR_CTRL_RX_DPHY_ISO       (1U << 5)
+#define VBAT_PWR_CTRL_DPHY_VPH_1P8_VAL  (1U << 13)
+
+// The MIPI data is RAW10, stored as RAW8 by the CPI.
+#define CSI_MIPI_DATA_TYPE          (CSI_DT_RAW10)
+#define CSI_MIPI_BPP                (10)
+
+static bool alif_mipi_dphy_ready;
+#endif
 
 static uint32_t omv_csi_get_fb_offset(omv_csi_t *csi);
 
@@ -138,10 +170,107 @@ void CAM_IRQHandler(void) {
 }
 
 static bool alif_csi_is_active(omv_csi_t *csi) {
+    #if OMV_CSI_ISP_ENABLE
+    // The CPI runs continuously while the ISP is streaming.
+    return alif_isp_is_active(csi);
+    #else
     CPI_Type *cpi = csi->base;
 
     return (cpi->CAM_CTRL & CAM_CTRL_BUSY);
+    #endif
 }
+
+#if defined(OMV_CSI_MIPI_LANES)
+// Initialize the MIPI RX D-PHY. The D-PHY waits for all lanes to enter the
+// stop state, so the sensor's output is suspended while it's initialized.
+static int alif_mipi_dphy_init(omv_csi_t *csi) {
+    if (alif_mipi_dphy_ready) {
+        return 0;
+    }
+
+    // Power up the MIPI RX D-PHY and its 1.8V supply.
+    VBAT->PWR_CTRL |= VBAT_PWR_CTRL_DPHY_VPH_1P8_VAL;
+    VBAT->PWR_CTRL &= ~(VBAT_PWR_CTRL_RX_DPHY_PWR_MASK | VBAT_PWR_CTRL_RX_DPHY_ISO);
+
+    if (csi->sleep != NULL) {
+        csi->sleep(csi, true);
+        mp_hal_delay_ms(10);
+    }
+
+    // The D-PHY frequency is the clock lane frequency (half the bit rate).
+    int32_t ret = CSI2_DPHY_Initialize(csi->mipi_brate * 1000000 / 2, OMV_CSI_MIPI_LANES);
+
+    if (csi->sleep != NULL) {
+        csi->sleep(csi, false);
+    }
+
+    if (ret != 0) {
+        return -1;
+    }
+
+    alif_mipi_dphy_ready = true;
+    return 0;
+}
+
+// Configure the CSI-2 host IPI for the current frame size, following the
+// DFP's camera timing calculations, and set the CPI to receive from it.
+// The CPI passes the RAW10 data to the ISP, if enabled, or stores it as RAW8.
+static void alif_mipi_config(omv_csi_t *csi) {
+    CSI_Type *csi2 = (CSI_Type *) CSI_BASE;
+    CPI_Type *cpi = csi->base;
+    uint32_t width = csi->resolution[csi->framesize][0];
+    float frequency = csi->mipi_brate * 1000000.0f / 2.0f;
+
+    // Make the IPI bandwidth 20% higher than the D-PHY bandwidth.
+    float pixclk = (frequency * OMV_CSI_MIPI_LANES * 2 * 1.2f) / CSI_MIPI_BPP;
+    float aclk = (float) GetSystemAXIClock();
+    uint32_t div = (uint32_t) ((aclk / pixclk) + 0.5f);
+    set_csi_pixel_clk(CSI_PIX_CLKSEL_AXI, div);
+
+    float time_ppi_ns = (8.0f / frequency) * 1000000000.0f;
+    float time_ipi_ns = (div / aclk) * 1000000000.0f;
+    uint32_t bytes = (width * CSI_MIPI_BPP) / 8;
+
+    int32_t hsa = CSI2_HSA_MIN + 1;
+    int32_t hbp = ceilf(((2 * CSI2_SHORT_PKT_BYTES / OMV_CSI_MIPI_LANES + 2) *
+                         time_ppi_ns / CSI2_BYTES_PER_HS_CLK) / time_ipi_ns) - hsa + 1;
+    hbp = IM_MAX(hbp, CSI2_HBP_MIN);
+    int32_t hsd = ceilf((((CSI2_LONG_PKT_BYTES + bytes) / OMV_CSI_MIPI_LANES) *
+                         time_ppi_ns / CSI2_BYTES_PER_HS_CLK) / time_ipi_ns) -
+                  (hsa + hbp + width) + 1;
+    hsd = IM_MAX(hsd, CSI2_HSD_MIN);
+
+    csi_disable_ipi_mode(csi2);
+    csi_enable_software_reset_state(csi2);
+    csi_set_ipi_mode(csi2, CSI_IPI_MODE_CAM_TIMIMG);
+    csi_set_ipi_color_cop(csi2, CSI_IPI_COLOR_COM_TYPE_COLOR16);
+    csi_enable_ipi_mem_flush_auto(csi2);
+    csi_set_ipi_vc_id(csi2, 0);
+    csi_set_ipi_data_type(csi2, CSI_MIPI_DATA_TYPE);
+    csi_set_ipi_sync_event_type(csi2, CSI_IPI_SYNC_EVENT_FSN);
+    csi_set_ipi_line_event_selection(csi2, CSI_IPI_LINE_EVENT_SELECT_PROG);
+    csi_set_packet_configuration(csi2, CSI_IPI_EVENT_SELECTION_EN_VIDEO);
+    csi_disable_ipi_dt_overwrite(csi2);
+    csi_set_horizontal_timing(csi2, hsa, hbp, hsd, hsa + hbp + hsd);
+    csi_set_vertical_timing(csi2, 0, 0, 0, 0);
+    csi_disable_software_reset_state(csi2);
+    csi_enable_ipi_mode(csi2);
+
+    cpi->CAM_CFG |= (CPI_INTERFACE_MIPI_CSI << CAM_CFG_INTERFACE_Pos);
+    cpi->CAM_CFG &= ~(CAM_CFG_DATA_MODE_Msk | (1U << CAM_CFG_AXI_PORT_Pos) | (1U << CAM_CFG_ISP_PORT_Pos));
+
+    #if OMV_CSI_ISP_ENABLE
+    // More than 8 bits per sample needs the 16-bit data mode.
+    cpi->CAM_CFG |= (1U << CAM_CFG_ISP_PORT_Pos);
+    cpi->CAM_CFG |= (CPI_DATA_MODE_BIT_16 << CAM_CFG_DATA_MODE_Pos);
+    cpi->CAM_CSI_CMCFG = CPI_COLOR_MODE_CONFIG_IPI16_RAW10;
+    #else
+    cpi->CAM_CFG |= (1U << CAM_CFG_AXI_PORT_Pos);
+    cpi->CAM_CFG |= (CPI_DATA_MODE_BIT_8 << CAM_CFG_DATA_MODE_Pos);
+    cpi->CAM_CSI_CMCFG = CPI_COLOR_MODE_CONFIG_IPI16_RAW8;
+    #endif
+}
+#endif
 
 int alif_csi_isp_reset(omv_csi_t *csi) {
     #ifdef IMLIB_ENABLE_GAMMA_LUT
@@ -164,6 +293,10 @@ int alif_csi_config(omv_csi_t *csi, omv_csi_config_t config) {
         cpi->CAM_CFG = 0;
         // Configure the capture interface (CPI, LPCPI or CSI).
         cpi->CAM_CFG |= (CPI_INTERFACE_PARALLEL << CAM_CFG_INTERFACE_Pos);
+        #if SOC_FEAT_HAS_ISP
+        // On parts with an ISP, the output must be routed to the AXI port.
+        cpi->CAM_CFG |= (1U << CAM_CFG_AXI_PORT_Pos);
+        #endif
         cpi->CAM_CFG |= (CPI_VSYNC_MODE_DISABLE << CAM_CFG_VSYNC_MODE_Pos);
         cpi->CAM_CFG |= (CPI_VSYNC_WAIT_DISABLE << CAM_CFG_VSYNC_WAIT_Pos);
 
@@ -195,6 +328,14 @@ int alif_csi_abort(omv_csi_t *csi, bool fifo_flush, bool in_irq) {
     NVIC_DisableIRQ(CAM_IRQ_IRQn);
     cpi_disable_interrupt(cpi, CPI_IRQ_FLAGS);
 
+    #if OMV_CSI_ISP_ENABLE
+    // Stop the ISP, and the continuous capture after the current frame.
+    if (!in_irq) {
+        alif_isp_stop(csi);
+        cpi->CAM_CTRL = 0;
+    }
+    #endif
+
     // The CPI always finishes the current frame, and writing CAM_CTRL while
     // it's busy is undefined. Wait for the frame to end, then reset the CPI.
     // In an IRQ, leave it to the next start or abort.
@@ -218,28 +359,31 @@ static uint32_t alif_clk_get_frequency(omv_clk_t *clk) {
     uint32_t div = (CLKCTL_PER_MST->CAMERA_PIXCLK_CTRL & CAMERA_PIXCLK_CTRL_DIVISOR_Msk) >>
                    CAMERA_PIXCLK_CTRL_DIVISOR_Pos;
     if (CLKCTL_PER_MST->CAMERA_PIXCLK_CTRL & CAMERA_PIXCLK_CTRL_CLK_SEL) {
-        return 480000000 / div;
+        return CPI_PIX_CLKSEL_PLL_HZ / div;
     } else {
-        return 400000000 / div;
+        return GetSystemAXIClock() / div;
     }
 }
 
 static int alif_clk_set_frequency(omv_clk_t *clk, uint32_t frequency) {
-    // Configure CPI clock source (400MHz or 480MHz) and divider.
+    // Configure the CPI clock source and the divider closest to 24, 12 or 6MHz.
     if (frequency >= 24000000) {
-        set_cpi_pixel_clk(CPI_PIX_CLKSEL_PLL, 20);
+        set_cpi_pixel_clk(CPI_PIX_CLKSEL_PLL, (CPI_PIX_CLKSEL_PLL_HZ + 12000000) / 24000000);
     } else if (frequency >= 12000000) {
-        set_cpi_pixel_clk(CPI_PIX_CLKSEL_PLL, 40);
+        set_cpi_pixel_clk(CPI_PIX_CLKSEL_PLL, (CPI_PIX_CLKSEL_PLL_HZ + 6000000) / 12000000);
     } else if (frequency >= 6000000) {
-        set_cpi_pixel_clk(CPI_PIX_CLKSEL_PLL, 80);
+        set_cpi_pixel_clk(CPI_PIX_CLKSEL_PLL, (CPI_PIX_CLKSEL_PLL_HZ + 3000000) / 6000000);
     } else {
-        set_cpi_pixel_clk(CPI_PIX_CLKSEL_AXI, 100);
+        set_cpi_pixel_clk(CPI_PIX_CLKSEL_AXI, (GetSystemAXIClock() + 2000000) / 4000000);
     }
     return 0;
 }
 
 static uint32_t omv_csi_get_fb_offset(omv_csi_t *csi) {
     uint32_t offset = 0;
+
+    // With the ISP, there's no debayer buffer.
+    #if !OMV_CSI_ISP_ENABLE
     uint32_t bytes_per_pixel = omv_csi_get_src_bpp(csi);
     uint32_t line_size_bytes = csi->resolution[csi->framesize][0] * bytes_per_pixel;
 
@@ -247,6 +391,7 @@ static uint32_t omv_csi_get_fb_offset(omv_csi_t *csi) {
     if (csi->raw_output && csi->pixformat == PIXFORMAT_RGB565) {
         offset += line_size_bytes * csi->resolution[csi->framesize][1];
     }
+    #endif
 
     return offset;
 }
@@ -281,6 +426,44 @@ int alif_csi_snapshot(omv_csi_t *csi, image_t *dst_image, uint32_t flags) {
             (csi->pixformat == PIXFORMAT_JPEG)) {
             return OMV_CSI_ERROR_INVALID_FRAMESIZE;
         }
+
+        #if OMV_CSI_ISP_ENABLE
+        bool cpi_active = cpi->CAM_CTRL & CAM_CTRL_BUSY;
+
+        if (!cpi_active) {
+            if (alif_mipi_dphy_init(csi) != 0) {
+                return OMV_CSI_ERROR_CSI_INIT_FAILED;
+            }
+            alif_mipi_config(csi);
+        }
+
+        // Start the ISP before the CPI feeds it.
+        if (alif_isp_start(csi) != 0) {
+            return OMV_CSI_ERROR_CSI_INIT_FAILED;
+        }
+
+        if (!cpi_active) {
+            // The CPI passes one sample per transfer to the ISP, and the row
+            // size is in samples.
+            cpi->CAM_VIDEO_FCFG &= ~CAM_VIDEO_FCFG_DATA_Msk;
+            cpi->CAM_VIDEO_FCFG = csi->resolution[csi->framesize][0];
+            cpi->CAM_VIDEO_FCFG &= ~CAM_VIDEO_FCFG_ROW_Msk;
+            cpi->CAM_VIDEO_FCFG |= ((csi->resolution[csi->framesize][1] - 1) << CAM_VIDEO_FCFG_ROW_Pos);
+
+            // Reset the CPI and start capturing continuously.
+            cpi->CAM_CTRL = 0;
+            cpi->CAM_CTRL = CAM_CTRL_SW_RESET;
+            cpi->CAM_CTRL = (CAM_CTRL_START | CAM_CTRL_FIFO_CLK_SEL);
+        }
+        #else
+        #if defined(OMV_CSI_MIPI_LANES)
+        if (csi->mipi_if) {
+            if (alif_mipi_dphy_init(csi) != 0) {
+                return OMV_CSI_ERROR_CSI_INIT_FAILED;
+            }
+            alif_mipi_config(csi);
+        }
+        #endif // defined(OMV_CSI_MIPI_LANES)
 
         if (!csi->raw_output &&
             ((csi->pixformat == PIXFORMAT_RGB565 && csi->rgb_swap) ||
@@ -317,6 +500,7 @@ int alif_csi_snapshot(omv_csi_t *csi, image_t *dst_image, uint32_t flags) {
         cpi->CAM_CTRL = 0;
         cpi->CAM_CTRL = CAM_CTRL_SW_RESET;
         cpi->CAM_CTRL = (CAM_CTRL_SNAPSHOT | CAM_CTRL_START | CAM_CTRL_FIFO_CLK_SEL);
+        #endif
     }
 
     // One shot DMA transfers must be invalidated.
@@ -368,15 +552,62 @@ int alif_csi_snapshot(omv_csi_t *csi, image_t *dst_image, uint32_t flags) {
     // Initialize a frame using the frame buffer.
     framebuffer_to_image(fb, dst_image);
 
+    #if OMV_CSI_ISP_ENABLE
+    if (csi->pixformat != PIXFORMAT_BAYER) {
+        #ifdef OMV_CSI_HW_BLC_ENABLE
+        // Reads the sensor gain, so it's only updated here and not from the frame IRQ.
+        alif_isp_update_black_level(csi);
+        #endif
+
+        // Update the white balance gains from the sensor's RGB stats, for the next frames.
+        if (csi->stats_enabled) {
+            omv_csi_ioctl_arg_t arg = {0};
+            int ret = omv_csi_ioctl(csi, OMV_CSI_IOCTL_GET_RGB_STATS, &arg);
+            if (ret != 0) {
+                return ret;
+            }
+
+            uint32_t r = arg.rgb_stats.r;
+            uint32_t b = arg.rgb_stats.b;
+            uint32_t g = (arg.rgb_stats.gb + arg.rgb_stats.gr) / 2;
+            omv_csi_stats_update(csi, &r, &g, &b, mp_hal_ticks_ms());
+        }
+
+        float r_gain, g_gain, b_gain;
+        omv_csi_stats_get_gains(csi, &r_gain, &g_gain, &b_gain);
+        alif_isp_set_wb_gains(r_gain, g_gain, b_gain);
+    }
+
+    // The ISP crops the frame to the window if it can, otherwise it's cropped below.
+    bool isp_cropped = alif_isp_crops_window(csi);
+
+    // The ISP outputs YUV422 for RGB565. Convert it in place (each YUV422 pixel pair
+    // is read before it's written). The ISP writes Y0 Cb Y1 Cr, which is imlib's
+    // YVU422 byte order.
+    if (csi->pixformat == PIXFORMAT_RGB565) {
+        image_t yuv_image = {
+            .w = isp_cropped ? fb->u : csi->resolution[csi->framesize][0],
+            .h = isp_cropped ? fb->v : csi->resolution[csi->framesize][1],
+            .pixfmt = PIXFORMAT_YVU422,
+            .data = dst_image->data,
+        };
+        image_t rgb_image = yuv_image;
+        rgb_image.pixfmt = PIXFORMAT_RGB565;
+        imlib_deyuv_image(&rgb_image, &yuv_image);
+    }
+    #else
+    bool isp_cropped = false;
+
     // Set the frame's pixel format to bayer for raw sensors.
     if (csi->raw_output && csi->pixformat != PIXFORMAT_BAYER) {
         dst_image->pixfmt = PIXFORMAT_BAYER;
         dst_image->subfmt_id = csi->cfa_format;
         dst_image->pixfmt = imlib_bayer_shift(dst_image->pixfmt, fb->x, fb->y, csi->transpose);
     }
+    #endif
 
     // Crop first to reduce the frame size before debayering.
-    if (omv_csi_get_cropped(csi)) {
+    if (omv_csi_get_cropped(csi) && !isp_cropped) {
         image_t src_cimage = *dst_image;
         image_t dst_cimage = *dst_image;
 
@@ -396,6 +627,7 @@ int alif_csi_snapshot(omv_csi_t *csi, image_t *dst_image, uint32_t flags) {
         }
     }
 
+    #if !OMV_CSI_ISP_ENABLE
     // Debayer the frame to match the target pixel format.
     if (csi->raw_output && csi->pixformat != PIXFORMAT_BAYER) {
         image_t src_image = *dst_image;
@@ -428,8 +660,16 @@ int alif_csi_snapshot(omv_csi_t *csi, image_t *dst_image, uint32_t flags) {
         // Debayer frame.
         imlib_debayer_image_awb(dst_image, &src_image, false, r_gain, g_gain, b_gain);
     }
+    #endif
     return 0;
 }
+
+#if OMV_CSI_ISP_ENABLE
+// The ISP outputs the target pixel format.
+uint32_t omv_csi_get_src_bpp(omv_csi_t *csi) {
+    return omv_csi_get_dst_bpp(csi);
+}
+#endif
 
 int omv_csi_ops_init(omv_csi_t *csi) {
     // Set CPI base (LP/CPI).
