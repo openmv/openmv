@@ -154,6 +154,18 @@
       "path": "{TOP}/lib/models/vl53l9cx_calib.json"
     },
     {
+      "type": "tflite",
+      "path": "{TOP}/lib/models/nanotrack_template.tflite",
+      "alignment": 32,
+      "profile": "default"
+    },
+    {
+      "type": "tflite",
+      "path": "{TOP}/lib/models/nanotrack_track.tflite",
+      "alignment": 32,
+      "profile": "default"
+    },
+    {
       "type": "haar",
       "path": "{TOP}/lib/haar/haarcascade_eye.xml",
       "stages": 0

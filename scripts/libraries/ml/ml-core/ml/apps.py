@@ -27,6 +27,7 @@
 # (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 import errno
+import image
 import math
 import time
 from ml import Model
@@ -339,3 +340,137 @@ class ThermalSR(_ConvexSR):
         k = 1 / (4 * max(np.std(temps), _THERMAL_MIN_STD))
         self.features[0, :, :, 0] = np.clip((temps - np.mean(temps)) * k, -1, 1)
         return self.features
+
+
+# NanoTrack V3's tracking settings. The track model gives a score and a box at each place of a
+# _NT_GRID x _NT_GRID grid, _NT_STRIDE pixels apart in the search area.
+_NT_CONTEXT = 0.5
+_NT_WINDOW_INFLUENCE = 0.455
+_NT_PENALTY_K = 0.138
+_NT_LR = 0.348
+_NT_GRID = const(15)
+_NT_STRIDE = const(16)
+_NT_EXEMPLAR = const(127)
+_NT_INSTANCE = const(255)
+
+
+class _Crop:
+    # Fills a model's input with the square of the image at x, y, and with color outside the image.
+    def __init__(self, img, x, y, size, color):
+        self.args = (img, x, y, size, color)
+
+    def __call__(self, buffer, shape, dtype):
+        img, x, y, size, color = self.args
+        _, h, w, _ = shape
+        # Drawn at the end of the input buffer, and converted in place (as in ml.preprocessing),
+        # instead of into a new image every time.
+        offset = (len(buffer) - w * h * 2) & ~1
+        dst = image.Image(w, h, image.RGB565, buffer=memoryview(buffer)[offset:])
+        s = w / size
+
+        # The scaled image can leave the last row or column out, which a new image has black.
+        if x < 0 or y < 0 or x + size > img.width() or y + size > img.height():
+            dst.draw_rectangle((0, 0, w, h), color=color, fill=True)
+        else:
+            dst.clear()
+
+        dst.draw_image(img, round(-x * s), round(-y * s), x_scale=s, y_scale=s, hint=image.BILINEAR)
+        dst.to_ndarray(dtype, buffer=buffer)
+
+
+class NanoTrack:
+    # Single object tracking with NanoTrack V3: init() with an image and the object's box
+    # (x, y, w, h), then track() follows it in each new image. The template model runs once per
+    # object, and the track model (the same backbone on the search area, and the head) every
+    # frame, with the template's features. The models default to the ones in ROMFS.
+    def __init__(self, template="/rom/nanotrack_template.tflite", track="/rom/nanotrack_track.tflite"):
+        try:
+            self.template = Model(template)
+        except OSError as e:
+            _missing(e, "Model", template, "template")
+        try:
+            self.track_model = Model(track)
+        except OSError as e:
+            _missing(e, "Model", track, "track")
+        han = [0.5 - 0.5 * math.cos(2 * math.pi * i / (_NT_GRID - 1)) for i in range(_NT_GRID)]
+        self.window = np.array([a * b for a in han for b in han])
+        self.px = np.array([(i % _NT_GRID - _NT_GRID // 2) * _NT_STRIDE for i in range(_NT_GRID * _NT_GRID)])
+        self.py = np.array([(i // _NT_GRID - _NT_GRID // 2) * _NT_STRIDE for i in range(_NT_GRID * _NT_GRID)])
+
+    def _crop(self, img, size):
+        c = (size + 1) / 2
+        return _Crop(img, math.floor(self.cx - c + 0.5), math.floor(self.cy - c + 0.5), size, self.color)
+
+    def init(self, img, box):
+        # Picks the object in box (x, y, w, h) of img (RGB565) to follow.
+        x, y, w, h = box
+        self.cx, self.cy, self.w, self.h = x + (w - 1) / 2, y + (h - 1) / 2, w, h
+
+        # The mean color of the image, to fill with outside of it.
+        small = image.Image(16, 12, image.RGB565)
+        small.draw_image(img, 0, 0, x_scale=16 / img.width(), y_scale=12 / img.height(), hint=image.AREA)
+        a = small.to_ndarray(ord('f'))
+        self.color = tuple(int(np.mean(a[:, :, c])) for c in range(3))
+
+        p = _NT_CONTEXT * (w + h)
+        self.zf = self.template.predict([self._crop(img, round(math.sqrt((w + p) * (h + p))))])[0]
+
+    def track(self, img):
+        # Finds the object in img, near where it was last. Returns its box (x, y, w, h) and its
+        # score, 0 to 1: a low score for several frames in a row means it's lost.
+        p = _NT_CONTEXT * (self.w + self.h)
+        s_z = math.sqrt((self.w + p) * (self.h + p))
+        scale = _NT_EXEMPLAR / s_z
+        out = self.track_model.predict([self._crop(img, round(s_z * _NT_INSTANCE / _NT_EXEMPLAR)), self.zf])
+        cls, loc = out if out[0].shape[3] == 2 else out[::-1]
+
+        # The object's probability at each place of the grid.
+        cls = cls.reshape((_NT_GRID * _NT_GRID, 2))
+        loc = loc.reshape((_NT_GRID * _NT_GRID, 4))
+        score = 1 / (1 + np.exp(cls[:, 0] - cls[:, 1]))
+        tw, th = self.w * scale, self.h * scale
+        tpad = (tw + th) * 0.5
+        t_sz = math.sqrt((tw + tpad) * (th + tpad))
+        r_t = self.w / self.h
+
+        # Each place is scored as penalty * score * (1 - WINDOW_INFLUENCE) + window * WINDOW_INFLUENCE,
+        # and the penalty is at most 1, so score * (1 - WINDOW_INFLUENCE) + window * WINDOW_INFLUENCE
+        # is an upper bound. Only places whose bound reaches the score of the place with the
+        # highest bound can win, so only those are scored, with a margin for rounding.
+        bound = score * (1 - _NT_WINDOW_INFLUENCE) + self.window * _NT_WINDOW_INFLUENCE
+        j = int(np.argmax(bound))
+        d0, d1, d2, d3 = (math.exp(v) for v in loc[j])
+        x1, y1 = self.px[j] - d0, self.py[j] - d1
+        x2, y2 = self.px[j] + d2, self.py[j] + d3
+        w, h = x2 - x1, y2 - y1
+        pad = (w + h) * 0.5
+        s_c = math.sqrt((w + pad) * (h + pad)) / t_sz
+        r_c = r_t / (w / h)
+        penalty = math.exp((1 - max(r_c, 1 / r_c) * max(s_c, 1 / s_c)) * _NT_PENALTY_K)
+        best = penalty * score[j] * (1 - _NT_WINDOW_INFLUENCE) + self.window[j] * _NT_WINDOW_INFLUENCE
+        m = bound >= best - 1e-5
+
+        # The box at each of those places.
+        score = score[m]
+        x1, y1 = self.px[m] - np.exp(loc[:, 0][m]), self.py[m] - np.exp(loc[:, 1][m])
+        x2, y2 = self.px[m] + np.exp(loc[:, 2][m]), self.py[m] + np.exp(loc[:, 3][m])
+        w, h = x2 - x1, y2 - y1
+
+        # Penalize changes of size and shape, and places far from the last one.
+        def change(r):
+            return np.maximum(r, 1 / r)
+
+        pad = (w + h) * 0.5
+        s_c = change(np.sqrt((w + pad) * (h + pad)) / t_sz)
+        r_c = change(r_t / (w / h))
+        penalty = np.exp((1 - r_c * s_c) * _NT_PENALTY_K)
+        i = int(np.argmax(penalty * score * (1 - _NT_WINDOW_INFLUENCE) + self.window[m] * _NT_WINDOW_INFLUENCE))
+
+        # Move there, and change the size only as much as the score allows.
+        lr = float(penalty[i] * score[i]) * _NT_LR
+        iw, ih = img.width(), img.height()
+        self.cx = max(0, min(self.cx + float(x1[i] + x2[i]) * 0.5 / scale, iw))
+        self.cy = max(0, min(self.cy + float(y1[i] + y2[i]) * 0.5 / scale, ih))
+        self.w = max(10, min(self.w * (1 - lr) + float(w[i]) / scale * lr, iw))
+        self.h = max(10, min(self.h * (1 - lr) + float(h[i]) / scale * lr, ih))
+        return (self.cx - self.w / 2, self.cy - self.h / 2, self.w, self.h), float(score[i])
