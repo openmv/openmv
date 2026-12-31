@@ -42,7 +42,7 @@
 #define IMLIB_ENABLE_MEDIAN
 
 // Enable mode()
-#define IMLIB_ENABLE_MODE
+// #define IMLIB_ENABLE_MODE
 
 // Enable midpoint()
 // #define IMLIB_ENABLE_MIDPOINT
@@ -57,7 +57,7 @@
 #define IMLIB_ENABLE_LAPLACIAN
 
 // Enable bilateral()
-#define IMLIB_ENABLE_BILATERAL
+// #define IMLIB_ENABLE_BILATERAL
 
 // Enable linpolar()
 #define IMLIB_ENABLE_LINPOLAR

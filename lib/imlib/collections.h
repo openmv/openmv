@@ -52,6 +52,7 @@ typedef struct lifo {
 
 void lifo_alloc(lifo_t *ptr, size_t size, size_t data_len);
 void lifo_alloc_all(lifo_t *ptr, size_t *size, size_t data_len);
+bool lifo_resize(lifo_t *ptr, size_t size, uint32_t flags);
 void lifo_free(lifo_t *ptr);
 void lifo_clear(lifo_t *ptr);
 size_t lifo_size(lifo_t *ptr);

@@ -23,6 +23,7 @@
  *
  * Image library.
  */
+#include <float.h>
 #include <stdlib.h>
 #include "py/obj.h"
 #include "py/runtime.h"
@@ -97,57 +98,146 @@ void point_rotate(int x, int y, float r, int center_x, int center_y, int16_t *ne
     *new_y = (x * sinf(r)) + (y * cosf(r)) + center_y;
 }
 
+// Finds the smallest rectangle around a convex polygon, whose points are in order. One of its sides
+// lies on an edge of the polygon, so each edge is tried, projecting the points onto it.
 void point_min_area_rectangle(point_t *corners, point_t *new_corners, int corners_len) {
-    // Corners need to be sorted!
-    int i_min = 0;
-    int i_min_area = INT_MAX;
-    int i_x0 = 0, i_y0 = 0;
-    int i_x1 = 0, i_y1 = 0;
-    int i_x2 = 0, i_y2 = 0;
-    int i_x3 = 0, i_y3 = 0;
-    float i_r = 0;
+    float best_area = FLT_MAX;
 
-    // This algorithm aligns the 4 edges produced by the 4 corners to the x axis and then computes the
-    // min area rect for each alignment. The smallest rect is chosen and then re-rotated and returned.
     for (int i = 0; i < corners_len; i++) {
-        int16_t x0 = corners[i].x, y0 = corners[i].y;
-        int x_diff = corners[(i + 1) % corners_len].x - corners[i].x;
-        int y_diff = corners[(i + 1) % corners_len].y - corners[i].y;
-        float r = -fast_atan2f(y_diff, x_diff);
-
-        int16_t x1[corners_len - 1];
-        int16_t y1[corners_len - 1];
-        for (int j = 0, jj = corners_len - 1; j < jj; j++) {
-            point_rotate(corners[(i + j + 1) % corners_len].x, corners[(i + j + 1) % corners_len].y, r, x0, y0, x1 + j, y1 + j);
+        point_t *p = &corners[i];
+        point_t *q = &corners[(i + 1) % corners_len];
+        int ex = q->x - p->x;
+        int ey = q->y - p->y;
+        if (!ex && !ey) {
+            ex = 1;
         }
 
-        int minx = x0;
-        int maxx = x0;
-        int miny = y0;
-        int maxy = y0;
-        for (int j = 0, jj = corners_len - 1; j < jj; j++) {
-            minx = IM_MIN(minx, x1[j]);
-            maxx = IM_MAX(maxx, x1[j]);
-            miny = IM_MIN(miny, y1[j]);
-            maxy = IM_MAX(maxy, y1[j]);
+        // The extents along the edge and across it, scaled by its length, which is divided out after.
+        int u_min = 0;
+        int u_max = 0;
+        int v_min = 0;
+        int v_max = 0;
+        for (int j = 0; j < corners_len; j++) {
+            int dx = corners[j].x - p->x;
+            int dy = corners[j].y - p->y;
+            int u = (dx * ex) + (dy * ey);
+            int v = (dy * ex) - (dx * ey);
+            u_min = IM_MIN(u_min, u);
+            u_max = IM_MAX(u_max, u);
+            v_min = IM_MIN(v_min, v);
+            v_max = IM_MAX(v_max, v);
         }
 
-        int area = (maxx - minx + 1) * (maxy - miny + 1);
-        if (area < i_min_area) {
-            i_min = i;
-            i_min_area = area;
-            i_x0 = minx, i_y0 = miny;
-            i_x1 = maxx, i_y1 = miny;
-            i_x2 = maxx, i_y2 = maxy;
-            i_x3 = minx, i_y3 = maxy;
-            i_r = r;
+        float len = fast_sqrtf((ex * ex) + (ey * ey));
+        float ux = ex / len;
+        float uy = ey / len;
+        float area = (((u_max - u_min) / len) + 1) * (((v_max - v_min) / len) + 1);
+        if (area < best_area) {
+            float u_list[4] = {u_min / len, u_max / len, u_max / len, u_min / len};
+            float v_list[4] = {v_min / len, v_min / len, v_max / len, v_max / len};
+            best_area = area;
+            for (int j = 0; j < 4; j++) {
+                new_corners[j].x = fast_roundf(p->x + u_list[j] * ux - v_list[j] * uy);
+                new_corners[j].y = fast_roundf(p->y + u_list[j] * uy + v_list[j] * ux);
+            }
+        }
+    }
+}
+
+// Finds the smallest circle around points, with Welzl's algorithm done incrementally.
+void point_min_enclosing_circle(point_t *points, int len, float *cx, float *cy, float *r) {
+    float x = 0;
+    float y = 0;
+    float r2 = -1;
+
+#define OUTSIDE(p) ((((p).x - x) * ((p).x - x)) + (((p).y - y) * ((p).y - y)) > (r2 + 1e-3f))
+
+    for (int i = 0; i < len; i++) {
+        if (!OUTSIDE(points[i])) {
+            continue;
+        }
+        x = points[i].x;
+        y = points[i].y;
+        r2 = 0;
+        for (int j = 0; j < i; j++) {
+            if (!OUTSIDE(points[j])) {
+                continue;
+            }
+            x = (points[i].x + points[j].x) / 2.0f;
+            y = (points[i].y + points[j].y) / 2.0f;
+            r2 = (points[i].x - x) * (points[i].x - x) + (points[i].y - y) * (points[i].y - y);
+            for (int k = 0; k < j; k++) {
+                if (!OUTSIDE(points[k])) {
+                    continue;
+                }
+                // The circle through all three points.
+                float ax = points[i].x;
+                float ay = points[i].y;
+                float bx = points[j].x - ax;
+                float by = points[j].y - ay;
+                float qx = points[k].x - ax;
+                float qy = points[k].y - ay;
+                float d = 2 * (bx * qy - by * qx);
+                if (d == 0) {
+                    continue;
+                }
+                float b2 = bx * bx + by * by;
+                float q2 = qx * qx + qy * qy;
+                float ux = (qy * b2 - by * q2) / d;
+                float uy = (bx * q2 - qx * b2) / d;
+                x = ax + ux;
+                y = ay + uy;
+                r2 = ux * ux + uy * uy;
+            }
         }
     }
 
-    point_rotate(i_x0, i_y0, -i_r, corners[i_min].x, corners[i_min].y, &new_corners[0].x, &new_corners[0].y);
-    point_rotate(i_x1, i_y1, -i_r, corners[i_min].x, corners[i_min].y, &new_corners[1].x, &new_corners[1].y);
-    point_rotate(i_x2, i_y2, -i_r, corners[i_min].x, corners[i_min].y, &new_corners[2].x, &new_corners[2].y);
-    point_rotate(i_x3, i_y3, -i_r, corners[i_min].x, corners[i_min].y, &new_corners[3].x, &new_corners[3].y);
+    #undef OUTSIDE
+
+    *cx = x;
+    *cy = y;
+    *r = fast_sqrtf(IM_MAX(r2, 0));
+}
+
+// The area of the polygon through the points.
+float point_polygon_area(point_t *points, int len) {
+    int64_t area = 0;
+    for (int i = 0; i < len; i++) {
+        point_t *p = &points[i];
+        point_t *q = &points[(i + 1) % len];
+        area += (p->x * q->y) - (q->x * p->y);
+    }
+    return fabsf(area / 2.0f);
+}
+
+// The perimeter of the polygon through the points.
+float point_polygon_perimeter(point_t *points, int len) {
+    float perimeter = 0;
+    for (int i = 0; (len > 1) && (i < len); i++) {
+        point_t *p = &points[i];
+        point_t *q = &points[(i + 1) % len];
+        perimeter += fast_sqrtf(((q->x - p->x) * (q->x - p->x)) + ((q->y - p->y) * (q->y - p->y)));
+    }
+    return perimeter;
+}
+
+// The number of pixels in the polygon through the centers of pixels, from Pick's theorem: its area,
+// plus half of the pixels on its edges, plus one.
+float point_polygon_pixels(point_t *points, int len) {
+    int boundary = 0;
+    for (int i = 0; i < len; i++) {
+        point_t *p = &points[i];
+        point_t *q = &points[(i + 1) % len];
+        int a = abs(q->x - p->x);
+        int b = abs(q->y - p->y);
+        while (b) {
+            int t = a % b;
+            a = b;
+            b = t;
+        }
+        boundary += a;
+    }
+    return point_polygon_area(points, len) + boundary / 2.0f + 1;
 }
 
 ////////////////

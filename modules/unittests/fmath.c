@@ -55,7 +55,7 @@ static MP_DEFINE_CONST_FUN_OBJ_0(test_fmath_sqrtf_obj, test_fmath_sqrtf);
 // Test fast_floorf accuracy
 static mp_obj_t test_fmath_floorf(void) {
     // Test that floor(x) <= x and floor(x) is an integer
-    float test_values[] = {0.0f, 1.5f, 2.9f, 100.1f, 3.0f, 4.99f};
+    float test_values[] = {0.0f, 1.5f, 2.9f, 100.1f, 3.0f, 4.99f, -0.25f, -1.5f, -2.0f};
     int n = sizeof(test_values) / sizeof(test_values[0]);
 
     for (int i = 0; i < n; i++) {
@@ -73,7 +73,7 @@ static MP_DEFINE_CONST_FUN_OBJ_0(test_fmath_floorf_obj, test_fmath_floorf);
 // Test fast_ceilf accuracy
 static mp_obj_t test_fmath_ceilf(void) {
     // Test basic ceiling behavior: result >= x and result - 1 < x
-    float test_values[] = {0.5f, 1.5f, 2.1f, 100.9f, 4.01f};
+    float test_values[] = {0.5f, 1.5f, 2.1f, 100.9f, 4.01f, 0.0f, 1.0f, 2.0f, 16.0f, -1.5f, -2.0f};
     int n = sizeof(test_values) / sizeof(test_values[0]);
 
     for (int i = 0; i < n; i++) {

@@ -35,7 +35,8 @@ clock = time.clock()
 
 # Only blobs that with more pixels than "pixel_threshold" and more area than "area_threshold" are
 # returned by "find_blobs" below. Change "pixels_threshold" and "area_threshold" if you change the
-# camera resolution. "merge=True" must be set to merge overlapping color blobs for color codes.
+# camera resolution. "merge=True" must be set to merge color blobs that touch into color codes, and
+# "margin" merges ones up to that many pixels apart.
 
 while True:
     clock.tick()
