@@ -184,6 +184,54 @@ __STATIC_FORCEINLINE uint32_t __USAT16(int32_t val, uint32_t sat)
 
 #if (defined (__ARM_FEATURE_DSP) && (__ARM_FEATURE_DSP == 1))
 
+__STATIC_FORCEINLINE uint32_t __SMULBB(uint32_t op1, uint32_t op2)
+{
+  uint32_t result;
+
+  __ASM volatile ("smulbb %0, %1, %2" : "=r" (result) : "r" (op1), "r" (op2) );
+  return(result);
+}
+
+__STATIC_FORCEINLINE uint32_t __SMULTB(uint32_t op1, uint32_t op2)
+{
+  uint32_t result;
+
+  __ASM volatile ("smultb %0, %1, %2" : "=r" (result) : "r" (op1), "r" (op2) );
+  return(result);
+}
+
+__STATIC_FORCEINLINE uint32_t __SMULTT(uint32_t op1, uint32_t op2)
+{
+  uint32_t result;
+
+  __ASM volatile ("smultt %0, %1, %2" : "=r" (result) : "r" (op1), "r" (op2) );
+  return(result);
+}
+
+__STATIC_FORCEINLINE uint32_t __SMLABB(uint32_t op1, uint32_t op2, uint32_t op3)
+{
+  uint32_t result;
+
+  __ASM volatile ("smlabb %0, %1, %2, %3" : "=r" (result) : "r" (op1), "r" (op2), "r" (op3) );
+  return(result);
+}
+
+__STATIC_FORCEINLINE uint32_t __SMLATB(uint32_t op1, uint32_t op2, uint32_t op3)
+{
+  uint32_t result;
+
+  __ASM volatile ("smlatb %0, %1, %2, %3" : "=r" (result) : "r" (op1), "r" (op2), "r" (op3) );
+  return(result);
+}
+
+__STATIC_FORCEINLINE uint32_t __QDADD(uint32_t op1, uint32_t op2)
+{
+  uint32_t result;
+
+  __ASM volatile ("qdadd %0, %1, %2" : "=r" (result) : "r" (op1), "r" (op2) );
+  return(result);
+}
+
 __STATIC_FORCEINLINE uint32_t __UXTB(uint32_t op1)
 {
   uint32_t result;
@@ -257,6 +305,58 @@ __STATIC_FORCEINLINE uint32_t __SXTB_RORn(uint32_t op1, uint32_t rotate)
 }
 
 #else
+
+__STATIC_FORCEINLINE int32_t __SMULBB(int32_t op1, int32_t op2)
+{
+  return ((op1 << 16) >> 16) * ((op2 << 16) >> 16);
+}
+
+__STATIC_FORCEINLINE int32_t __SMULTB(int32_t op1, int32_t op2)
+{
+  return (op1 >> 16) * ((op2 << 16) >> 16);
+}
+
+__STATIC_FORCEINLINE int32_t __SMULTT(int32_t op1, int32_t op2)
+{
+  return (op1 >> 16) * (op2 >> 16);
+}
+
+__STATIC_FORCEINLINE int32_t __SMLABB(int32_t op1, int32_t op2, int32_t op3)
+{
+  return (((op1 << 16) >> 16) * ((op2 << 16) >> 16)) + op3;
+}
+
+__STATIC_FORCEINLINE int32_t __SMLATB(int32_t op1, int32_t op2, int32_t op3)
+{
+  return ((op1 >> 16) * ((op2 << 16) >> 16)) + op3;
+}
+
+__STATIC_FORCEINLINE int32_t __QDADD(int32_t op1, int32_t op2)
+{
+  int64_t dbl = ((int64_t) op2) * 2;
+
+  // The doubling saturates before the add.
+  if (dbl > INT32_MAX)
+  {
+    dbl = INT32_MAX;
+  }
+  else if (dbl < INT32_MIN)
+  {
+    dbl = INT32_MIN;
+  }
+
+  int64_t result = op1 + dbl;
+
+  if (result > INT32_MAX)
+  {
+    return INT32_MAX;
+  }
+  else if (result < INT32_MIN)
+  {
+    return INT32_MIN;
+  }
+  return (int32_t) result;
+}
 
 __STATIC_FORCEINLINE uint32_t __UXTB(uint32_t op1)
 {
