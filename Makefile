@@ -129,6 +129,11 @@ ifeq ($(FB_ALLOC_STATS), 1)
 CFLAGS += -DFB_ALLOC_STATS
 endif
 
+# Print per-op TFLM inference times (ports link the TFLM library variant with profiler hooks).
+ifeq ($(TFLM_PROFILE), 1)
+CFLAGS += -DOMV_TFLM_PROFILE=1
+endif
+
 # Enable timing for some functions.
 ifeq ($(PROFILE_ENABLE), 1)
 $(info ===================================)
