@@ -38,6 +38,11 @@
 #include "board_config.h"
 
 #ifdef DCMIPP
+// Luminance weights, which the saturation keeps for each pixel.
+#define STM_ISP_LUMA_R          (0.299f)
+#define STM_ISP_LUMA_G          (0.587f)
+#define STM_ISP_LUMA_B          (0.114f)
+
 #if defined(OMV_CSI_STATS_IMAGE_ENABLE)
 // The gains and CCM last written to the ISP, which the AWB stats undo in the next frame.
 static void stm_isp_reset_xform(omv_csi_t *csi) {
@@ -76,7 +81,7 @@ void stm_isp_update_stats(omv_csi_t *csi, const image_t *image) {
     }
 
     // The gamma table is only loaded for MIPI sensors (see stm_csi_isp_reset).
-    csi->stats_xform.gamma = csi->mipi_if ? STM_ISP_GAMMA : 1.0f;
+    csi->stats_xform.gamma = csi->mipi_if ? csi->gamma : 1.0f;
     omv_csi_stats_update_image(csi, image, mp_hal_ticks_ms());
 }
 #endif // defined(OMV_CSI_STATS_IMAGE_ENABLE)
@@ -90,14 +95,50 @@ void stm_isp_update_stats(omv_csi_t *csi, const image_t *image) {
 #define DCMIPP_CCM_OFFSET_MIN   (-512)
 #define DCMIPP_CCM_OFFSET_MAX   (511)
 
-// Quantizes the blended CCM into the ISP's color conversion block.
+// Scales the colors away from gray after the CCM, keeping each pixel's luminance:
+// S = s * I + (1 - s) * [1 1 1]^T * [R G B weights], so the CCM becomes S * CCM.
+static void stm_isp_saturate_ccm(omv_csi_ccm_t *ccm, float saturation) {
+    const float luma[3] = { STM_ISP_LUMA_R, STM_ISP_LUMA_G, STM_ISP_LUMA_B };
+    float gray[3];
+    float gray_offset = 0.0f;
+
+    for (int c = 0; c < 3; c++) {
+        gray[c] = 0.0f;
+        for (int r = 0; r < 3; r++) {
+            gray[c] += luma[r] * ccm->coeffs[r][c];
+        }
+        gray_offset += luma[c] * ccm->offsets[c];
+    }
+
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 3; c++) {
+            ccm->coeffs[r][c] = saturation * ccm->coeffs[r][c] + (1.0f - saturation) * gray[c];
+        }
+        ccm->offsets[r] = saturation * ccm->offsets[r] + (1.0f - saturation) * gray_offset;
+    }
+}
+
+// Quantizes the blended CCM and the saturation into the ISP's color conversion block.
 static void stm_isp_update_ccm(omv_csi_t *csi, uint32_t pipe, const float avg[3], float luminance) {
     omv_csi_ccm_t ccm;
     int16_t coeffs[3][3];
     int16_t offsets[3];
 
+    // Without color correction matrices, the saturation is applied alone.
     if (!omv_csi_ccm_compute(csi->ccm, avg, luminance, &ccm)) {
-        return;
+        if (csi->saturation == 1.0f) {
+            HAL_DCMIPP_PIPE_DisableISPColorConversion(&csi->dcmipp, pipe);
+            return;
+        }
+
+        memset(&ccm, 0, sizeof(ccm));
+        for (int i = 0; i < 3; i++) {
+            ccm.coeffs[i][i] = 1.0f;
+        }
+    }
+
+    if (csi->saturation != 1.0f) {
+        stm_isp_saturate_ccm(&ccm, csi->saturation);
     }
 
     for (int r = 0; r < 3; r++) {

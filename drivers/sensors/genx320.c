@@ -207,13 +207,15 @@ static int set_framerate(omv_csi_t *csi, int framerate) {
     return 0;
 }
 
-static int set_contrast(omv_csi_t *csi, int level) {
+static int set_contrast(omv_csi_t *csi, float value) {
+    int level = fast_roundf(value);
     genx_state_t *genx = csi->priv;
     genx->contrast = __USAT(level, UINT8_T_BITS);
     return 0;
 }
 
-static int set_brightness(omv_csi_t *csi, int level) {
+static int set_brightness(omv_csi_t *csi, float value) {
+    int level = fast_roundf(value);
     genx_state_t *genx = csi->priv;
     genx->brightness = __USAT(level, UINT8_T_BITS);
     return 0;
