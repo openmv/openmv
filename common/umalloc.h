@@ -30,10 +30,13 @@
  * - uma_malloc(), uma_malign(), uma_calloc() and uma_realloc() raise MemoryError
  *   on failure. They return NULL only with UMA_MAYBE, or for a size of 0.
  * - Blocks without UMA_PERSIST are freed by uma_collect(), which runs whenever
- *   Python code catches an exception (MICROPY_VM_HOOK_EXC). Do not keep them past
- *   the call that allocated them. C code that calls into Python while holding
- *   such blocks must wrap the call in uma_collect_lock()/uma_collect_unlock(),
- *   and unlock on the exception path too (nlr_push(), see modules/py_protocol.c).
+ *   Python code catches an exception (MICROPY_VM_HOOK_EXC). In a scheduled
+ *   callback or while locked, it runs on the VM's next branch outside of them
+ *   (MICROPY_VM_HOOK_LOOP). Do not keep them past the call that allocated them.
+ *   Polling events while holding them is safe, but C code that calls into Python
+ *   while holding such blocks must wrap the call in uma_collect_lock()/
+ *   uma_collect_unlock(), and unlock on the exception path too (nlr_push(), see
+ *   modules/py_protocol.c).
  *   A lock left held disables uma_collect() until a hard reset; uma_init() does
  *   not clear it.
  * - uma_init() recreates all pools on soft reset, so UMA_PERSIST blocks do not
@@ -114,6 +117,7 @@ void *uma_calloc(size_t size, uint32_t flags);
 void *uma_realloc(void *ptr, size_t size, uint32_t flags);
 void  uma_free(void *ptr);
 void  uma_collect(void);
+void  uma_collect_vm(void);
 void  uma_collect_lock(void);
 void  uma_collect_unlock(void);
 size_t uma_avail(uint32_t flags);
