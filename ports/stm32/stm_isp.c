@@ -388,11 +388,13 @@ int stm_isp_init(omv_csi_t *csi, uint32_t pipe, pixformat_t pixformat, bool raw_
 
 int stm_isp_update_gamma_table(omv_csi_t *csi, uint32_t pipe,
                                float brightness, float contrast, float gamma) {
+    // The luminances (out of 256) the contrast block applies the 9 gains at.
+    static const uint16_t knots[9] = { 0, 16, 32, 48, 64, 96, 128, 192, 256 };
     uint8_t g_tab[9]; // sizeof(DCMIPP_ContrastConfTypeDef)
 
     for (int i = 0; i < 9; i++) {
         // x goes from 0.0001 to 1.0 (to avoid division by zero)
-        float x = IM_MAX(i / 8.0f, 0.0001f);
+        float x = IM_MAX(knots[i] / 256.0f, 0.0001f);
         float y = powf(x, 1.0f / gamma) * contrast + brightness;
         int gain = fast_roundf(y / x * 16.0f);
         g_tab[i] = IM_CLAMP(gain, 0, 63);
