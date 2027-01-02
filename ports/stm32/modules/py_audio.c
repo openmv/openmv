@@ -39,6 +39,7 @@
 #include "board_config.h"
 #include "omv_common.h"
 #include "stm_dma.h"
+#include "umalloc.h"
 
 #if MICROPY_PY_AUDIO
 
@@ -76,13 +77,18 @@ static DMA_QListTypeDef dma_queue;
 static DMA_NodeTypeDef OMV_ATTR_SEC_ALIGN(dma_nodes, ".dma_buffer", OMV_DMA_ALIGNMENT);
 static DMA_HandleTypeDef hdma_filter[OMV_AUDIO_MAX_CHANNELS];
 
-#define PDM_BUFFER_SIZE      (512 * 2)
-int32_t OMV_ATTR_SEC_ALIGN(PDM_BUFFER[PDM_BUFFER_SIZE], ".dma_buffer", OMV_DMA_ALIGNMENT);
+// Each half holds 256 ms at 16 kHz: callbacks only run between bytecodes,
+// so a half must outlast the longest blocking call (e.g. an SD card write).
+// Allocated from UMA while audio is initialized (cacheable: each half is
+// invalidated before it is read).
+#define PDM_BUFFER_SIZE      (4096 * 2)
+static int32_t *PDM_BUFFER;
 #else
 #error "No audio driver defined for this board"
 #endif
 
 static volatile uint32_t xfer_status = 0;
+static uint32_t xfer_next = 0;  // the half to deliver next, in DMA order
 static int g_channels = OMV_AUDIO_MAX_CHANNELS;
 static uint32_t g_pdm_buffer_size = 0;
 static mp_sched_node_t audio_task_sched_node;
@@ -165,6 +171,10 @@ static mp_obj_t py_audio_init(uint n_args, const mp_obj_t *pos_args, mp_map_t *k
     // Parse args.
     mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
     mp_arg_parse_all(n_args, pos_args, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
+
+    // Start from a clean state: the HAL refuses to initialize an already
+    // initialized DFSDM channel or running MDF clock generator.
+    py_audio_deinit();
 
     // Read Args.
     g_channels = args[ARG_channels].u_int;
@@ -372,12 +382,47 @@ static mp_obj_t py_audio_init(uint n_args, const mp_obj_t *pos_args, mp_map_t *k
     NVIC_SetPriority(OMV_DFSDM_FLT0_IRQ, IRQ_PRI_DMA21);
     HAL_NVIC_EnableIRQ(OMV_DFSDM_FLT0_IRQ);
     #elif defined(OMV_MDF)
+    // The sample rate is the microphone clock / (CIC ratio * 4 reshape
+    // filter ratio). Find integer clock dividers and a CIC ratio that give
+    // exactly the requested rate, with the microphone clock closest to 2 MHz
+    // (within the 1 - 3.25 MHz PDM range) and the processing clock at least
+    // 4x the microphone clock.
+    uint32_t ker_clk = HAL_RCCEx_GetPeriphCLKFreq(RCC_PERIPHCLK_ADF1);
+    uint32_t proc_div = 0, cck_div = 0, cic_ratio = 0, cck_best = 0;
+
+    for (uint32_t pd = 1; pd <= 128; pd++) {
+        for (uint32_t cd = 4; cd <= 16; cd++) {
+            uint32_t cck = ker_clk / (pd * cd);
+            uint32_t ratio = cck / (frequency * 4);
+
+            if (ker_clk % (pd * cd) || cck % (frequency * 4) || ratio < 8 || ratio > 64 ||
+                cck < 1000000 || cck > 3250000) {
+                continue;
+            }
+
+            if (!cck_best || abs((int) cck - 2000000) < abs((int) cck_best - 2000000)) {
+                proc_div = pd;
+                cck_div = cd;
+                cic_ratio = ratio;
+                cck_best = cck;
+            }
+        }
+    }
+
+    if (!cck_best) {
+        RAISE_OS_EXCEPTION("This frequency is not supported!");
+    }
+
+    if (PDM_BUFFER == NULL) {
+        PDM_BUFFER = uma_malloc(PDM_BUFFER_SIZE * sizeof(PDM_BUFFER[0]), UMA_CACHE | UMA_PERSIST);
+    }
+
     hmdf.Instance = OMV_MDF;
     hmdf.Init.CommonParam.InterleavedFilters = 0;
-    hmdf.Init.CommonParam.ProcClockDivider = OMV_MDF_PROC_CLKDIV;
+    hmdf.Init.CommonParam.ProcClockDivider = proc_div;
     hmdf.Init.CommonParam.OutputClock.Activation = ENABLE;
     hmdf.Init.CommonParam.OutputClock.Pins = MDF_OUTPUT_CLOCK_0;
-    hmdf.Init.CommonParam.OutputClock.Divider = OMV_MDF_CCKY_CLKDIV;
+    hmdf.Init.CommonParam.OutputClock.Divider = cck_div;
     hmdf.Init.CommonParam.OutputClock.Trigger.Activation = DISABLE;
     hmdf.Init.SerialInterface.Activation = ENABLE;
     hmdf.Init.SerialInterface.Mode = MDF_SITF_LF_MASTER_SPI_MODE;
@@ -394,12 +439,15 @@ static mp_obj_t py_audio_init(uint n_args, const mp_obj_t *pos_args, mp_map_t *k
     hmdf_filter[0].DataSource = MDF_DATA_SOURCE_BSMX;
     hmdf_filter[0].Delay = 0;
     hmdf_filter[0].CicMode = MDF_ONE_FILTER_SINC4;
-    hmdf_filter[0].DecimationRatio = 32;
+    hmdf_filter[0].DecimationRatio = cic_ratio;
     hmdf_filter[0].Offset = 0;
-    hmdf_filter[0].Gain = gain_db / 3;  // gain in steps of 3db
+    // Gain in steps of 3 dB. The SINC4 gain is ratio^4: compensate the
+    // level relative to the ratio of 32 the output scaling assumes.
+    int gain = gain_db / 3 + fast_roundf((80.0f / 3.0f) * log10f(32.0f / cic_ratio));
+    hmdf_filter[0].Gain = IM_CLAMP(gain, -16, 24);
     hmdf_filter[0].ReshapeFilter.Activation = ENABLE;
     hmdf_filter[0].ReshapeFilter.DecimationRatio = MDF_RSF_DECIMATION_RATIO_4;
-    hmdf_filter[0].HighPassFilter.Activation = DISABLE; // Disabled for now.
+    hmdf_filter[0].HighPassFilter.Activation = ENABLE;
     hmdf_filter[0].HighPassFilter.CutOffFrequency = MDF_HPF_CUTOFF_0_000625FPCM;
     hmdf_filter[0].Integrator.Activation = DISABLE;
     hmdf_filter[0].SoundActivity.Activation = DISABLE;
@@ -470,6 +518,11 @@ void py_audio_deinit() {
     // Disable IRQs
     HAL_NVIC_DisableIRQ(OMV_MDF_FLT0_IRQ);
     HAL_NVIC_DisableIRQ(OMV_MDF_FLT0_DMA_IRQ);
+
+    if (PDM_BUFFER != NULL) {
+        uma_free(PDM_BUFFER);
+        PDM_BUFFER = NULL;
+    }
     #elif defined(OMV_DFSDM)
     if (hdma_filter[0].Instance != NULL) {
         HAL_DFSDM_FilterRegularStop_DMA(&hdfsdm_filter[0]);
@@ -488,6 +541,7 @@ void py_audio_deinit() {
         HAL_DMA_DeInit(&hdma_filter[0]);
         hdma_filter[0].Instance = NULL;
     }
+
     #endif
 
     g_channels = 0;
@@ -496,51 +550,53 @@ void py_audio_deinit() {
     MP_STATE_PORT(audio_callback) = mp_const_none;
 }
 
-static void audio_task_callback(mp_sched_node_t *node) {
+static void audio_convert(uint32_t offset) {
+    // Convert the DMA buffer half starting at offset to PCM.
     int16_t *pcmbuf = (int16_t *) MP_STATE_PORT(audio_pcm_buffer);
-
-    // Check for half transfer complete.
-    if ((xfer_status & DMA_XFER_HALF)) {
-        // Clear buffer state.
-        xfer_status &= ~(DMA_XFER_HALF);
-
-        #if defined(OMV_SAI)
-        // Convert PDM samples to PCM.
-        for (int i = 0; i < g_channels; i++) {
-            PDM_Filter(&((uint8_t *) PDM_BUFFER)[i], &pcmbuf[i], &PDM_FilterHandler[i]);
-        }
-        #elif defined(OMV_MDF)
-        for (int i = 0; i < g_pdm_buffer_size / 2; i++) {
-            pcmbuf[i] = PDM_BUFFER[i] >> 16;
-        }
-        #elif defined(OMV_DFSDM)
-        for (int i = 0; i < g_pdm_buffer_size / 2; i++) {
-            pcmbuf[i] = __SSAT_ASR((PDM_BUFFER[i] >> 8) * dfsdm_gain, 16, DFSDM_GAIN_FRAC_BITS);
-        }
-        #endif
-    } else if ((xfer_status & DMA_XFER_FULL)) {
-        // Check for transfer complete.
-        // Clear buffer state.
-        xfer_status &= ~(DMA_XFER_FULL);
-
-        #if defined(OMV_SAI)
-        // Convert PDM samples to PCM.
-        for (int i = 0; i < g_channels; i++) {
-            PDM_Filter(&((uint8_t *) PDM_BUFFER)[g_pdm_buffer_size / 2 + i], &pcmbuf[i], &PDM_FilterHandler[i]);
-        }
-        #elif defined(OMV_MDF)
-        for (int i = 0; i < g_pdm_buffer_size / 2; i++) {
-            pcmbuf[i] = PDM_BUFFER[g_pdm_buffer_size / 2 + i] >> 16;
-        }
-        #elif defined(OMV_DFSDM)
-        for (int i = 0; i < g_pdm_buffer_size / 2; i++) {
-            pcmbuf[i] = __SSAT_ASR((PDM_BUFFER[g_pdm_buffer_size / 2 + i] >> 8) * dfsdm_gain, 16, DFSDM_GAIN_FRAC_BITS);
-        }
-        #endif
+    #if defined(OMV_SAI)
+    for (int i = 0; i < g_channels; i++) {
+        PDM_Filter(&((uint8_t *) PDM_BUFFER)[offset + i], &pcmbuf[i], &PDM_FilterHandler[i]);
     }
+    #elif defined(OMV_MDF)
+    // The half is cache line aligned and sized (samples are a multiple of 16).
+    SCB_InvalidateDCache_by_Addr(&PDM_BUFFER[offset], g_pdm_buffer_size / 2 * sizeof(PDM_BUFFER[0]));
+    for (int i = 0; i < g_pdm_buffer_size / 2; i++) {
+        pcmbuf[i] = PDM_BUFFER[offset + i] >> 16;
+    }
+    #elif defined(OMV_DFSDM)
+    for (int i = 0; i < g_pdm_buffer_size / 2; i++) {
+        pcmbuf[i] = __SSAT_ASR((PDM_BUFFER[offset + i] >> 8) * dfsdm_gain, 16, DFSDM_GAIN_FRAC_BITS);
+    }
+    #endif
+}
 
-    // Call user callback
-    mp_call_function_1(MP_STATE_PORT(audio_callback), MP_STATE_PORT(audio_pcm_array));
+static void audio_task_callback(mp_sched_node_t *node) {
+    // Deliver every completed half in DMA order: if the VM was busy for more
+    // than a half, both may be pending, and taking them by flag priority
+    // would play them out of order.
+    for (;;) {
+        // Streaming may have been stopped after this task was scheduled.
+        if (MP_STATE_PORT(audio_callback) == mp_const_none) {
+            return;
+        }
+
+        uint32_t state = MICROPY_BEGIN_ATOMIC_SECTION();
+        uint32_t pending = xfer_status & (DMA_XFER_HALF | DMA_XFER_FULL);
+        // Only the other half is pending: resync to it rather than stall.
+        if (pending && !(pending & xfer_next)) {
+            xfer_next = pending;
+        }
+        xfer_status &= ~xfer_next;
+        MICROPY_END_ATOMIC_SECTION(state);
+
+        if (!pending) {
+            return;
+        }
+
+        audio_convert(xfer_next == DMA_XFER_HALF ? 0 : g_pdm_buffer_size / 2);
+        xfer_next ^= DMA_XFER_HALF | DMA_XFER_FULL;
+        mp_call_function_1(MP_STATE_PORT(audio_callback), MP_STATE_PORT(audio_pcm_array));
+    }
 }
 
 static mp_obj_t py_audio_start_streaming(mp_obj_t callback_obj) {
@@ -552,6 +608,7 @@ static mp_obj_t py_audio_start_streaming(mp_obj_t callback_obj) {
 
     // Clear DMA buffer status
     xfer_status &= DMA_XFER_NONE;
+    xfer_next = DMA_XFER_HALF;
 
     #if defined(OMV_SAI)
     // Start DMA transfer
@@ -588,6 +645,10 @@ static mp_obj_t py_audio_stop_streaming() {
     #elif defined(OMV_DFSDM)
     if (hdma_filter[0].Instance != NULL) {
         HAL_DFSDM_FilterRegularStop_DMA(&hdfsdm_filter[0]);
+    }
+    #elif defined(OMV_MDF)
+    if (hmdf.Instance != NULL) {
+        HAL_MDF_AcqStop_DMA(&hmdf);
     }
     #endif
     MP_STATE_PORT(audio_callback) = mp_const_none;

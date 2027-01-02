@@ -143,6 +143,10 @@ static int jpeg_compress_vc8000(image_t *src, image_t *dst, int quality, jpeg_su
     uint32_t alloc_size = dst->size;
     bool owned = false;
 
+    // Callbacks run while the frame encodes: keep a caught exception's
+    // uma_collect() from freeing the output buffer under the hardware.
+    uma_collect_lock();
+
     JpegEncCfg cfg = {
         .inputWidth = (u32) src->w,
         .inputHeight = (u32) src->h,
@@ -237,6 +241,13 @@ static int jpeg_compress_vc8000(image_t *src, image_t *dst, int quality, jpeg_su
             goto exit_cleanup;
         }
 
+        // Called back while an H.264 frame is encoding: let the HW codec
+        // compress this image instead.
+        if (ret == JPEGENC_HW_RESERVED) {
+            jpeg_error = JPEG_ERR_UNSUPPORTED;
+            goto exit_cleanup;
+        }
+
         if (ret != JPEGENC_FRAME_READY && ret != JPEGENC_RESTART_INTERVAL) {
             jpeg_error = JPEG_ERR_FAILED;
             goto exit_cleanup;
@@ -261,6 +272,7 @@ exit_cleanup:
 
     JPEG_state.polling = false;
     JpegEncRelease(inst);
+    uma_collect_unlock();
 
     if (jpeg_error && owned) {
         uma_free(dst->data);

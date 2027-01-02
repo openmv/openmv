@@ -51,6 +51,9 @@ typedef struct {
 
 static omv_ewl_inst_t ewl_inst;
 static atomic_int venc_irq_fired;
+// A client (H.264 or JPEG) is running a frame on the core. Callbacks run
+// while a frame waits (EWLWaitHwRdy), so another client can start then.
+static volatile bool venc_reserved;
 
 // ---------------------------------------------------------------------------
 // Hardware register access
@@ -142,12 +145,16 @@ const void *EWLInit(EWLInitParam_t *param) {
     if (param == NULL) {
         return NULL;
     }
-    if (VENC_REG(1U) & ~ASIC_STATUS_FRAME_READY) {
-        __HAL_RCC_VENC_FORCE_RESET();
-        __HAL_RCC_VENC_RELEASE_RESET();
+    // Don't reset the core or drop its pending interrupt under a frame
+    // that another client is running.
+    if (!venc_reserved) {
+        if (VENC_REG(1U) & ~ASIC_STATUS_FRAME_READY) {
+            __HAL_RCC_VENC_FORCE_RESET();
+            __HAL_RCC_VENC_RELEASE_RESET();
+        }
+        atomic_store_explicit(&venc_irq_fired, 0, memory_order_relaxed);
     }
     ewl_inst.clientType = param->clientType;
-    atomic_store_explicit(&venc_irq_fired, 0, memory_order_relaxed);
     return &ewl_inst;
 }
 
@@ -157,16 +164,21 @@ i32 EWLRelease(const void *inst) {
 }
 
 // ---------------------------------------------------------------------------
-// Hardware reservation (single instance; reservation is always granted)
+// Hardware reservation (one frame on the core at a time)
 // ---------------------------------------------------------------------------
 
 i32 EWLReserveHw(const void *inst) {
     (void) inst;
+    if (venc_reserved) {
+        return EWL_ERROR;
+    }
+    venc_reserved = true;
     return EWL_OK;
 }
 
 void EWLReleaseHw(const void *inst) {
     (void) inst;
+    venc_reserved = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -177,10 +189,18 @@ void EWLReleaseHw(const void *inst) {
 
 i32 EWLMallocLinear(const void *inst, u32 size, EWLLinearMem_t *info) {
     (void) inst;
-    void *ptr = uma_malloc(size, UMA_CACHE | UMA_MAYBE | UMA_FAST);
+    // UMA_PERSIST: encoder buffers live across VM execution and must
+    // survive the uma_collect() called by MICROPY_VM_HOOK_EXC on caught
+    // exceptions. They are freed explicitly by EWLFreeLinear.
+    void *ptr = uma_malloc(size, UMA_CACHE | UMA_MAYBE | UMA_FAST | UMA_PERSIST);
     if (ptr == NULL) {
         return EWL_ERROR;
     }
+    // A recycled block can carry a previous owner's dirty cache lines
+    // (e.g. the JPEG compressor's); most encoder buffers are only ever
+    // hardware-written, so a late eviction would corrupt them. Retire
+    // the lines now (the allocation is cache-line aligned and padded).
+    SCB_InvalidateDCache_by_Addr(ptr, OMV_ALIGN_TO(size, OMV_CACHE_LINE_SIZE));
     info->virtualAddress = (u32 *) ptr;
     info->busAddress = (ptr_t) ptr;
     info->size = OMV_ALIGN_TO(size, OMV_CACHE_LINE_SIZE);
@@ -208,11 +228,12 @@ void EWLFreeRefFrm(const void *inst, EWLLinearMem_t *info) {
 // ---------------------------------------------------------------------------
 
 void *EWLmalloc(u32 n) {
-    return uma_malloc(n, UMA_MAYBE | UMA_FAST);
+    // UMA_PERSIST: see EWLMallocLinear.
+    return uma_malloc(n, UMA_MAYBE | UMA_FAST | UMA_PERSIST);
 }
 
 void *EWLcalloc(u32 n, u32 s) {
-    return uma_calloc(n * s, UMA_MAYBE | UMA_FAST);
+    return uma_calloc(n * s, UMA_MAYBE | UMA_FAST | UMA_PERSIST);
 }
 
 void EWLfree(void *p) {

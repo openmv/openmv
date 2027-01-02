@@ -215,6 +215,9 @@ i32 EncAsicMemAlloc_V2(asicData_s * asic, u32 width, u32 height,
         /* Clear mv output memory*/
         EWLmemset(asic->mvOutput.virtualAddress, 0, asic->mvOutput.size);
 
+        /* flush so the cleared lines can't be evicted over hw mv output */
+        EWLDCacheRangeFlush(asic->ewl, &asic->mvOutput);
+
         if(regs->codingType == ASIC_VP8) {
             /* VP8: Table of counter for probability updates. */
             if(EWLMallocLinear(asic->ewl, ASIC_VP8_PROB_COUNT_SIZE,
@@ -238,6 +241,9 @@ i32 EncAsicMemAlloc_V2(asicData_s * asic, u32 width, u32 height,
 
         EWLmemset(asic->segmentMap.virtualAddress, 0,
                   asic->segmentMap.size);
+
+        /* flush so hw reads the cleared map, not stale ram */
+        EWLDCacheRangeFlush(asic->ewl, &asic->segmentMap);
 
     }
 
