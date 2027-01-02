@@ -30,6 +30,7 @@ COMMON_SRC_C += \
     nosys_stubs.c \
     omv_crc.c \
     omv_csi.c \
+    omv_gpu_3d.c \
     omv_i2c.c \
     omv_memory.c \
     pendsv.c \
